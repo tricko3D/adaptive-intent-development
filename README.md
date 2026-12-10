@@ -29,7 +29,7 @@ With `npx skills`, the skills are not namespaced, so `code-review` replaces Clau
 
 **The `solo` command (any terminal, no Claude Code needed)**
 
-Needs Node 22 or later. Installed from GitHub; the package is not on the npm registry.
+Needs Node 26 or later. Installed from GitHub; the package is not on the npm registry.
 
 ```
 npm install -g github:tricko3D/solofactory          # latest main
@@ -72,7 +72,7 @@ The "You" restriction relies on `disable-model-invocation`, which not every agen
 
 ## Enforcement
 
-The record checker (Node 22 or later, no dependencies) checks the records mechanically. It is the `solo` command when installed from npm, and `solo-check.mjs` in each skill's `scripts/` folder and in `runtime/`; both take the same commands, described in [The solo command](#the-solo-command).
+The record checker (Node 26 or later, no dependencies) checks the records mechanically. It is the `solo` command when installed from npm, and `solo-check.mjs` in each skill's `scripts/` folder and in `runtime/`; both take the same commands, described in [The solo command](#the-solo-command).
 
 `validate` rejects, among other things: an approved spec without a matching developer approval or changed since approval; a verified claim, slice or replay session without its revision or with evidence that does not exist; a feature folder missing from the index; an interop flag that is not a YAML boolean; `developer_acceptance_required: false`; a retired mechanism without measurements; an active mechanical architecture rule without a check command.
 
@@ -102,7 +102,7 @@ Without `--root`, a command acts on the nearest directory at or above the curren
 | 0 | Success |
 | 1 | The check found problems: `validate` errors or `stale` claims |
 | 2 | Invalid arguments |
-| 3 | No usable project context: no SoloFactory project, an incompatible record format, a missing file or no git repository |
+| 3 | No usable context: Node older than 26, no SoloFactory project, an incompatible record format, a missing file or no git repository |
 
 Representative workflows:
 
@@ -179,7 +179,7 @@ npm test                           # checker, CLI, hooks, sync, and npm pack + i
 claude plugin validate .
 ```
 
-CI (`.github/workflows/check.yml`) runs the sync check and the tests on Linux, macOS and Windows with Node 22 and 24.
+CI (`.github/workflows/check.yml`) runs the sync check and the tests on Linux, macOS and Windows with Node 26.
 
 To release, set the version in `runtime/solo-lib.mjs` (`SOLO_VERSION`), `package.json` and `.claude-plugin/plugin.json` (the sync check enforces that they match), run `node scripts/sync.mjs`, and tag the commit `v<version>`. Raise `FORMAT_VERSION` only when a record format changes incompatibly.
 

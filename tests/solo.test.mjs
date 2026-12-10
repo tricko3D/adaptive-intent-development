@@ -531,6 +531,7 @@ describe('scripts/sync.mjs --check', () => {
     ['playbook names a missing template', (r) => edit(r, 'playbook/contract.md', (t) => `${t}\nUse \`templates/nothere.yaml\`.\n`), /names missing file templates\/nothere.yaml/],
     ['broken link in a reference file', (r) => edit(r, 'playbook/contract.md', (t) => `${t}\nSee [x](nothere.md).\n`), /references\/contract.md: broken link nothere.md/],
     ['version mismatch', (r) => edit(r, 'package.json', (t) => t.replace(/"version": "[^"]+"/, '"version": "9.9.9"')), /package.json: version 9.9.9 differs/],
+    ['engines out of step', (r) => edit(r, 'package.json', (t) => t.replace(/"node": "[^"]+"/, '"node": ">=20"')), /engines.node must be/],
     ['package names a missing file', (r) => edit(r, 'package.json', (t) => t.replace('"bin/solo.mjs"', '"bin/missing.mjs"')), /package.json names missing file bin\/missing.mjs/],
     ['hand-edited copy', (r) => edit(r, 'skills/build/scripts/solo-check.mjs', (t) => `${t}\n// tamper\n`), /stale skills\/build\/scripts\/solo-check.mjs/],
   ];

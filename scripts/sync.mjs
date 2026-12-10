@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SOLO_VERSION, parseYaml } from '../runtime/solo-lib.mjs';
+import { SOLO_VERSION, MIN_NODE_MAJOR, parseYaml } from '../runtime/solo-lib.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
@@ -59,6 +59,7 @@ for (const f of ['package.json', '.claude-plugin/plugin.json']) {
   if (v !== SOLO_VERSION) errors.push(`${f}: version ${v} differs from SOLO_VERSION ${SOLO_VERSION} in runtime/solo-lib.mjs`);
 }
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+if (pkg.engines?.node !== `>=${MIN_NODE_MAJOR}`) errors.push(`package.json: engines.node must be ">=${MIN_NODE_MAJOR}" to match MIN_NODE_MAJOR in runtime/solo-lib.mjs`);
 for (const f of [...Object.values(pkg.bin ?? {}), ...(pkg.files ?? [])]) {
   if (!existsSync(join(root, f))) errors.push(`package.json names missing file ${f}`);
 }

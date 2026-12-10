@@ -15,6 +15,7 @@ export const APPROVAL_USES_FILE = `${STATE_DIR}/approval-uses.jsonl`;
 // writes; a project may declare its format in FORMAT_FILE as {"format": N}. No file means 1.
 export const SOLO_VERSION = '0.5.0';
 export const FORMAT_VERSION = 1;
+export const MIN_NODE_MAJOR = 26; // kept equal to package.json engines by scripts/sync.mjs
 export const FORMAT_FILE = `${STATE_DIR}/solo.json`;
 
 export const APPROVAL_KINDS = ['pfs', 'strategy', 'run-config', 'interop-invocation', 'interop-permission', 'exception', 'decision'];

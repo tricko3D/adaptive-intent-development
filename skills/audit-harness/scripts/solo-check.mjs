@@ -9,11 +9,11 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   SOLO_VERSION, APPROVALS_FILE, APPROVAL_KINDS, FEATURES_DIR, FORMAT_VERSION, aggregateMetrics, cell, docRevision,
-  findProjectRoot, findTable, formatProblem, globToRegExp, isAidProject, newApprovalId, validateProject,
+  MIN_NODE_MAJOR, findProjectRoot, findTable, formatProblem, globToRegExp, isAidProject, newApprovalId, validateProject,
 } from './solo-lib.mjs';
 
 // Exit codes: 0 success, 1 the check found problems, 2 invalid arguments,
-// 3 no usable project context (no SoloFactory project, incompatible record format, missing file or repository).
+// 3 no usable context (Node too old, no SoloFactory project, incompatible record format, missing file or repository).
 export const EXIT = { OK: 0, FINDINGS: 1, USAGE: 2, CONTEXT: 3 };
 
 let PROG = 'solo-check';
@@ -79,7 +79,7 @@ const usage = () => {
     + Object.entries(COMMANDS).map(([c, d]) => `  ${c.padEnd(width)}  ${d.summary}`).join('\n')
     + `\n\n  ${PROG} <command> --help   show a command's options\n  ${PROG} --version          show the version\n\n`
     + 'Exit codes: 0 success, 1 the check found problems, 2 invalid arguments,\n'
-    + '            3 no usable project context (no SoloFactory project, incompatible record format, missing file)';
+    + '            3 no usable context (Node too old, no SoloFactory project, incompatible record format, missing file)';
 };
 const commandHelp = (name) => `usage: ${PROG} ${COMMANDS[name].usage}\n\n${COMMANDS[name].help()}`;
 
@@ -277,6 +277,9 @@ const handlers = { validate: cmdValidate, stale: cmdStale, metrics: cmdMetrics, 
 export function main(argv, prog = 'solo-check') {
   PROG = prog;
   try {
+    if (Number(process.versions.node.split('.')[0]) < MIN_NODE_MAJOR) {
+      die(`needs Node ${MIN_NODE_MAJOR} or later; this is Node ${process.versions.node}`, EXIT.CONTEXT);
+    }
     if (argv[0] === 'help') argv = argv[1] ? [argv[1], '--help'] : ['--help'];
     const opts = parseArgs(argv);
     const name = opts._[0];
