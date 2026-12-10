@@ -1,12 +1,14 @@
 // Run with: node --test tests/
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SOLO_VERSION, docRevision, parseYaml, validateProject } from '../runtime/solo-lib.mjs';
+import { SOLO_VERSION, docRevision, fileRevision, parseYaml, validateProject } from '../runtime/solo-lib.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECK = join(repo, 'runtime', 'solo-check.mjs');
@@ -25,8 +27,9 @@ function write(root, files) {
 }
 const cli = (cwd, ...args) => spawnSync(process.execPath, [CHECK, ...args], { cwd, encoding: 'utf8' });
 const solo = (cwd, ...args) => spawnSync(process.execPath, [SoloFactory, ...args], { cwd, encoding: 'utf8' });
+const pluginData = tmp();
 const hook = (root, mode, payload) => spawnSync(process.execPath, [HOOK, mode], {
-  input: JSON.stringify({ cwd: root, ...payload }), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root },
+  input: JSON.stringify({ cwd: root, ...payload }), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root, CLAUDE_PLUGIN_DATA: pluginData },
 });
 const messages = (root) => validateProject(root).errors.map((e) => `${e.file}: ${e.message}`);
 
@@ -140,7 +143,7 @@ describe('solo-check validate', () => {
     const root = baseline();
     const planned = join(root, '.features/F-001/planned.md');
     setHeader(planned, 'approved', docRevision(readFileSync(planned, 'utf8')), 'pending');
-    assert.match(messages(root).join('\n'), /must cite an approval record/);
+    assert.match(messages(root).join('\n'), /must cite exactly one approval record/);
 
     const out = cli(root, 'approve', '--kind', 'pfs', '--target', 'F-001', '--by', 'tester');
     assert.equal(out.status, 0, out.stderr);
@@ -273,7 +276,7 @@ describe('solo CLI', () => {
     assert.equal(cli(tmp(), '--version').stdout.trim(), `solo-check ${SOLO_VERSION} (record format 1)`);
     const h = solo(tmp(), '--help');
     assert.equal(h.status, 0);
-    for (const c of ['validate', 'stale', 'metrics', 'hash', 'approve']) assert.match(h.stdout, new RegExp(`^  ${c} `, 'm'));
+    for (const c of ['validate', 'stale', 'metrics', 'hash', 'approval-status', 'approvals', 'approve']) assert.match(h.stdout, new RegExp(`^  ${c} `, 'm'));
     assert.match(h.stdout, /Exit codes/);
     for (const args of [['approve', '--help'], ['help', 'approve'], ['approve', '-h']]) {
       const r = solo(tmp(), ...args);
@@ -377,92 +380,251 @@ describe('solo CLI', () => {
   });
 });
 
+describe('approval inspection and validation', () => {
+  const status = (root, ...args) => {
+    const r = solo(root, 'approval-status', ...args, '--json');
+    return { code: r.status, ...JSON.parse(r.stdout) };
+  };
+  const approve = (root, ...args) => {
+    const r = solo(root, 'approve', ...args, '--by', 'developer', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const ledger = (root) => join(root, '.agent-dev/approvals.jsonl');
+  const LEGACY_PFS = (revision) => JSON.stringify({ id: 'A-20261201T090000Z-ab12', kind: 'pfs', target: 'F-001', revision, scope: null, decided_by: 'Dev', timestamp: '2026-12-01T09:00:00.000Z', expires_at: null, uses: null });
+
+  test('a valid developer approval is discovered without being told its ID', () => {
+    const root = baseline();
+    const planned = join(root, '.features/F-001/planned.md');
+    const recorded = approve(root, '--kind', 'pfs', '--target', 'F-001');
+    const found = status(root, '--kind', 'pfs', '--target', 'F-001');
+    assert.equal(found.code, 0);
+    assert.equal(found.status, 'valid');
+    assert.equal(found.approval.id, recorded.id);
+    assert.equal(found.revision, docRevision(readFileSync(planned, 'utf8')));
+    assert.equal(solo(root, 'approval-status', '--kind', 'pfs', '--target', 'F-001').stdout.split(' ')[1], recorded.id);
+  });
+
+  test('the verification workflow proceeds from the ledger alone', () => {
+    const root = baseline();
+    const bash = (command) => hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: 'wf', tool_input: { command } });
+    const after = () => hook(root, 'post-tool-use', { tool_name: 'Bash', tool_use_id: 'wf', tool_input: {} });
+    write(root, { '.features/F-001/verification.md': '# Verification strategy: F-001\n\nStatus: draft\nRevision: pending\nApproval: pending\n\n## Checks\nExport test.\n' });
+    approve(root, '--kind', 'strategy', '--target', 'F-001');
+
+    const command = 'solo approval-status --kind strategy --target F-001 --json && cat .agent-dev/approvals.jsonl | jq -r .id';
+    assert.equal(bash(command).status, 0);
+    const found = status(root, '--kind', 'strategy', '--target', 'F-001');
+    assert.equal(after().status, 0);
+    setHeader(join(root, '.features/F-001/verification.md'), 'approved', found.revision, found.approval.id);
+    assert.deepEqual(messages(root), []);
+  });
+
+  test('approvals are not reused outside their kind, target or revision', () => {
+    const root = baseline();
+    const planned = join(root, '.features/F-001/planned.md');
+    const pfs = approve(root, '--kind', 'pfs', '--target', 'F-001');
+    assert.equal(status(root, '--kind', 'strategy', '--target', 'F-001').status, 'missing');
+    assert.equal(status(root, '--kind', 'pfs', '--target', 'F-002').status, 'missing');
+    const misused = status(root, '--kind', 'strategy', '--target', 'F-001', '--id', pfs.id);
+    assert.equal(misused.code, 1);
+    assert.equal(misused.status, 'scope-mismatch');
+
+    const decision = approve(root, '--kind', 'decision', '--target', 'D-1');
+    setHeader(planned, 'approved', pfs.revision, decision.id);
+    assert.match(messages(root).join('\n'), /cites A-\S+, which is not a usable approval for kind pfs, target F-001.*scope-mismatch/);
+    setHeader(planned, 'approved', pfs.revision, `${pfs.id} ${decision.id}`);
+    assert.match(messages(root).join('\n'), /must cite exactly one approval record.*it cites 2/);
+    setHeader(planned, 'approved', pfs.revision, pfs.id);
+    assert.deepEqual(messages(root), []);
+  });
+
+  test('a stale revision is rejected', () => {
+    const root = baseline();
+    const planned = join(root, '.features/F-001/planned.md');
+    const pfs = approve(root, '--kind', 'pfs', '--target', 'F-001');
+    writeFileSync(planned, readFileSync(planned, 'utf8').replace('Export a CSV', 'Export a CSV or JSON'));
+    const res = status(root, '--kind', 'pfs', '--target', 'F-001');
+    assert.equal(res.code, 1);
+    assert.equal(res.status, 'stale');
+    assert.deepEqual(res.candidates.map((c) => [c.id, c.reasons]), [[pfs.id, ['revision-mismatch']]]);
+    assert.equal(status(root, '--kind', 'pfs', '--target', 'F-001', '--revision', pfs.revision).status, 'valid');
+    assert.equal(status(root, '--kind', 'pfs', '--target', 'F-404').status, 'missing');
+  });
+
+  test('expired and used-up approvals are rejected', () => {
+    const root = baseline();
+    approve(root, '--kind', 'decision', '--target', 'D-1', '--expires', '2020-01-01T00:00:00Z');
+    assert.equal(status(root, '--kind', 'decision', '--target', 'D-1').status, 'expired');
+    const once = approve(root, '--kind', 'decision', '--target', 'D-2', '--uses', '1');
+    assert.equal(status(root, '--kind', 'decision', '--target', 'D-2').uses_remaining, 1);
+    write(root, { '.agent-dev/approval-uses.jsonl': JSON.stringify({ approval_id: once.id, target: 'D-2', timestamp: '2026-12-10T10:00:00Z' }) + '\n' });
+    assert.equal(status(root, '--kind', 'decision', '--target', 'D-2').status, 'exhausted');
+  });
+
+  test('missing, malformed and ambiguous records fail closed', () => {
+    const root = baseline();
+    assert.equal(status(root, '--kind', 'pfs', '--target', 'F-001').status, 'missing');
+    const revision = docRevision(readFileSync(join(root, '.features/F-001/planned.md'), 'utf8'));
+    const record = JSON.parse(LEGACY_PFS(revision));
+
+    writeFileSync(ledger(root), JSON.stringify({ ...record, decided_by: '' }) + '\n');
+    let res = status(root, '--kind', 'pfs', '--target', 'F-001');
+    assert.equal(res.status, 'malformed');
+    assert.deepEqual(res.candidates[0].problems, ['approval needs decided_by']);
+
+    writeFileSync(ledger(root), `${JSON.stringify(record)}\n${JSON.stringify({ ...record, scope: 'other' })}\n`);
+    res = status(root, '--kind', 'pfs', '--target', 'F-001');
+    assert.equal(res.status, 'ambiguous');
+    assert.equal(status(root, '--kind', 'pfs', '--target', 'F-001', '--id', record.id).status, 'ambiguous');
+
+    writeFileSync(ledger(root), `${JSON.stringify(record)}\n{"id": "A-broken\n`);
+    res = status(root, '--kind', 'pfs', '--target', 'F-001');
+    assert.equal(res.status, 'ledger-invalid');
+    assert.match(res.ledger_problems[0].message, /invalid JSON/);
+    assert.equal(solo(root, 'approvals').status, 1);
+
+    writeFileSync(ledger(root), `${JSON.stringify(record)}\n`);
+    write(root, { '.agent-dev/approval-uses.jsonl': '{"approval_id":"A-20260101T000000Z-ffff","target":"x","timestamp":"2026-12-10T10:00:00Z"}\n' });
+    assert.equal(status(root, '--kind', 'pfs', '--target', 'F-001').status, 'ledger-invalid');
+    rmSync(join(root, '.agent-dev/approval-uses.jsonl'));
+    assert.equal(status(root, '--kind', 'pfs', '--target', 'F-001').status, 'valid');
+  });
+
+  test('records written by earlier versions stay valid', () => {
+    const root = baseline();
+    const planned = join(root, '.features/F-001/planned.md');
+    const revision = docRevision(readFileSync(planned, 'utf8'));
+    const legacyInvocation = JSON.stringify({ id: 'A-20261201T090500Z-cd34', kind: 'interop-invocation', target: 'seed-data', revision: null, scope: 'seed', decided_by: 'Dev', timestamp: '2026-12-01T09:05:00.000Z', expires_at: null, uses: 1 });
+    writeFileSync(ledger(root), `${LEGACY_PFS(revision)}\n${legacyInvocation}\n`);
+    setHeader(planned, 'approved', revision, 'A-20261201T090000Z-ab12');
+    assert.deepEqual(messages(root), []);
+    assert.equal(status(root, '--kind', 'pfs', '--target', 'F-001').approval.id, 'A-20261201T090000Z-ab12');
+    assert.equal(status(root, '--kind', 'interop-invocation', '--target', 'seed-data').approval.id, 'A-20261201T090500Z-cd34');
+  });
+
+  test('approvals lists every record with its validity', () => {
+    const root = baseline();
+    const pfs = approve(root, '--kind', 'pfs', '--target', 'F-001');
+    const old = approve(root, '--kind', 'decision', '--target', 'D-1', '--expires', '2020-01-01T00:00:00Z');
+    const r = solo(root, 'approvals', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    const list = JSON.parse(r.stdout).approvals;
+    assert.deepEqual(list.map((a) => [a.id, a.usable, a.reasons]), [[pfs.id, true, []], [old.id, false, ['expired']]]);
+    assert.deepEqual(JSON.parse(solo(root, 'approvals', '--kind', 'decision', '--json').stdout).approvals.map((a) => a.id), [old.id]);
+  });
+});
+
 describe('Claude Code hook', () => {
   test('does nothing outside SoloFactory projects', () => {
     const r = hook(tmp(), 'pre-tool-use', { tool_name: 'Write', tool_input: { file_path: 'x/.agent-dev/approvals.jsonl', content: '' } });
     assert.equal(r.status, 0);
   });
 
-  test('agents cannot write approvals or run approve', () => {
+  test('built-in file tools cannot write the ledger under any name', () => {
     const root = baseline();
-    assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Write', tool_input: { file_path: join(root, '.agent-dev/approvals.jsonl'), content: '{}' } }).status, 2);
-    assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command: 'echo {} >> .agent-dev/approvals.jsonl' } }).status, 2);
-    assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command: 'node skills/x/scripts/solo-check.mjs approve --kind pfs --target F-001' } }).status, 2);
-    assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command: 'node scripts/solo-check.mjs validate' } }).status, 0);
-    const approveForms = [
-      'solo approve --kind pfs --target F-001',
-      'solo --root . approve --kind pfs --target F-001',
-      'node bin/solo.mjs approve --kind decision --target x',
-      'npx solofactory approve --kind decision --target x',
-      'npm exec -- solo approve --kind decision --target x',
-      'cd app && solo approve --kind decision --target x',
-      'sh -c "solo approve --kind decision --target x"',
-      'solo.cmd approve --kind decision --target x',
-    ];
-    for (const command of approveForms) {
-      const r = hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command } });
-      assert.equal(r.status, 2, command);
-      assert.match(r.stderr, /only the developer records approvals/, command);
+    write(root, { '.agent-dev/approvals.jsonl': '', '.agent-dev/approval-uses.jsonl': '' });
+    const denied = (tool_name, tool_input) => {
+      const r = hook(root, 'pre-tool-use', { tool_name, tool_input });
+      assert.equal(r.status, 2, `${tool_name} ${JSON.stringify(tool_input)}`);
+      assert.match(r.stderr, /agents cannot write it/);
+    };
+    denied('Write', { file_path: join(root, '.agent-dev/approvals.jsonl'), content: '{}' });
+    denied('Write', { file_path: '.agent-dev/approval-uses.jsonl', content: '' });
+    denied('Edit', { file_path: join(root, 'src/../.agent-dev/approvals.jsonl'), old_string: 'a', new_string: 'b' });
+    denied('MultiEdit', { file_path: join(root, '.agent-dev/approvals.jsonl'), edits: [] });
+    denied('NotebookEdit', { notebook_path: join(root, '.agent-dev/approvals.jsonl') });
+    if (process.platform !== 'linux') denied('Write', { file_path: join(root, '.agent-dev/APPROVALS.JSONL'), content: '' });
+    if (process.platform !== 'win32') {
+      symlinkSync(join(root, '.agent-dev/approvals.jsonl'), join(root, 'alias.jsonl'));
+      symlinkSync(join(root, '.agent-dev'), join(root, 'state-alias'));
+      linkSync(join(root, '.agent-dev/approvals.jsonl'), join(root, 'hardlink.jsonl'));
+      denied('Write', { file_path: join(root, 'alias.jsonl'), content: '' });
+      denied('Write', { file_path: join(root, 'state-alias/approval-uses.jsonl'), content: '' });
+      denied('Edit', { file_path: join(root, 'hardlink.jsonl'), old_string: 'a', new_string: 'b' });
     }
-    for (const command of ['solo validate', 'solo --help', 'grep -n approve runtime/solo-check.mjs', 'solo validate; echo approved']) {
-      assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command } }).status, 0, command);
+    denied('Write', { file_path: join(pluginData, 'ledger-snapshots', 'x', 'y.json'), content: '{}' });
+    assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Write', tool_input: { file_path: join(root, 'notes/approvals.md'), content: '' } }).status, 0);
+  });
+
+  const bashRound = (root, id, command, effect = () => {}) => {
+    const pre = hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: id, tool_input: { command } });
+    if (pre.status !== 0) return { pre };
+    effect();
+    return { pre, post: hook(root, 'post-tool-use', { tool_name: 'Bash', tool_use_id: id, tool_input: { command } }) };
+  };
+
+  test('read-only commands that name the ledger run untouched', () => {
+    const root = baseline();
+    const record = solo(root, 'approve', '--kind', 'decision', '--target', 'D-1', '--by', 'developer').status;
+    assert.equal(record, 0);
+    const reads = [
+      'cat docs/vision.md .features/index.md .features/F-001/planned.md .agent-dev/approvals.jsonl; git log --oneline | head',
+      'cat .agent-dev/approvals.jsonl',
+      "sed -n '1,5p' .agent-dev/approvals.jsonl",
+      "awk -F, '{print $1}' .agent-dev/approvals.jsonl | sort -u",
+      'node -e "console.log(require(\'fs\').readFileSync(\'.agent-dev/approvals.jsonl\', \'utf8\'))"',
+      'python3 -c "print(open(\'.agent-dev/approvals.jsonl\').read())"',
+      'echo "ids: $(jq -r .id .agent-dev/approvals.jsonl)"',
+      'find .agent-dev -name "approval*.jsonl" -print0 | xargs -0 wc -l',
+      'grep -c interop .agent-dev/approvals.jsonl > /tmp/count.txt',
+      'cat <<EOF\n$(cat .agent-dev/approvals.jsonl)\nEOF',
+      'solo approvals --json; solo approval-status --kind decision --target D-1',
+      'grep -n approve runtime/solo-check.mjs',
+    ];
+    for (const [k, command] of reads.entries()) {
+      const { pre, post } = bashRound(root, `read-${k}`, command);
+      assert.equal(pre.status, 0, `${command}\n${pre.stderr}`);
+      assert.equal(post.status, 0, `${command}\n${post.stderr}`);
     }
   });
 
-  test('agents may read approval records but not change them through Bash', () => {
+  test('a Bash command that changes the ledger is undone and reported', () => {
     const root = baseline();
-    const bash = (command) => hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command } });
-    const reads = [
-      // issue #1: the read-only inspection that was rejected
-      'cat docs/vision.md .features/index.md .features/F-001/planned.md .features/F-001/verified.md .agent-dev/approvals.jsonl; git log --oneline | head',
-      'cat .agent-dev/approvals.jsonl',
-      'head -n 5 .agent-dev/approval-uses.jsonl 2>/dev/null',
-      'tail -1 ".agent-dev/approvals.jsonl"',
-      "grep -c 'interop' .agent-dev/approvals.jsonl && wc -l .agent-dev/approval-uses.jsonl",
-      'jq -r .id < .agent-dev/approvals.jsonl | sort | uniq -c',
-      'git log --oneline -- .agent-dev/approvals.jsonl',
-      'git diff HEAD -- .agent-dev/approvals.jsonl 2>&1',
-      'ls -la .agent-dev/approvals.jsonl && node scripts/solo-check.mjs validate',
-      'solo validate --json; cat .agent-dev/approvals.jsonl',
-      'node bin/solo.mjs hash .features/F-001/planned.md && tail -2 .agent-dev/approvals.jsonl',
+    const file = join(root, '.agent-dev/approvals.jsonl');
+    const uses = join(root, '.agent-dev/approval-uses.jsonl');
+    assert.equal(solo(root, 'approve', '--kind', 'decision', '--target', 'D-1', '--by', 'developer', '--uses', '1').status, 0);
+    const genuine = readFileSync(file, 'utf8');
+    const id = JSON.parse(genuine).id;
+    const consumed = JSON.stringify({ approval_id: id, target: 'D-1', timestamp: '2026-12-10T10:00:00Z' }) + '\n';
+    writeFileSync(uses, consumed);
+    const forged = JSON.stringify({ ...JSON.parse(genuine), id: 'A-20261210T100000Z-beef', kind: 'pfs', target: 'F-001' }) + '\n';
+    const mutations = [
+      ['echo {...} >> .agent-dev/approvals.jsonl', () => appendFileSync(file, forged)],
+      ['solo approve --kind decision --target D-9', () => assert.equal(solo(root, 'approve', '--kind', 'decision', '--target', 'D-9', '--by', 'agent').status, 0)],
+      ["python3 -c \"open('.agent-dev/appr' + 'ovals.jsonl', 'w')\"", () => writeFileSync(file, '')],
+      ['rm .agent-dev/approvals.jsonl', () => rmSync(file)],
+      ['./tools/rewrite-ledger', () => writeFileSync(file, genuine.replace('"uses":1', '"uses":99'))],
+      ['git checkout -- .agent-dev', () => writeFileSync(uses, '')],
+      ['sed -i "" 1d .agent-dev/approval-uses.jsonl', () => rmSync(uses)],
     ];
-    for (const c of reads) assert.equal(bash(c).status, 0, c);
-    const writes = [
-      'echo {} >> .agent-dev/approvals.jsonl',
-      'cat x > .agent-dev/approvals.jsonl',
-      'cat .agent-dev/approvals.jsonl > /tmp/a; cp /tmp/a .agent-dev/approvals.jsonl',
-      'cat .agent-dev/approvals.jsonl | tee .agent-dev/approval-uses.jsonl',
-      'rm .agent-dev/approvals.jsonl',
-      'mv x .agent-dev/approvals.jsonl',
-      'cp x .agent-dev/approval-uses.jsonl',
-      'touch .agent-dev/approvals.jsonl',
-      'truncate -s 0 .agent-dev/approvals.jsonl',
-      "sed -i '' 1d .agent-dev/approvals.jsonl",
-      'cat .agent-dev/approvals.jsonl; rm -f other',
-      'cat .agent-dev/approvals.jsonl && $(echo rm) .agent-dev/approvals.jsonl',
-      'cat .agent-dev/approvals.jsonl `rm x`',
-      'cat "$(rm .agent-dev/approvals.jsonl)"',
-      'cat .agent-dev/approvals.jsonl; (rm x)',
-      'F=.agent-dev/approvals.jsonl; : > $F',
-      'cat <<EOF > .agent-dev/approvals.jsonl\n{}\nEOF',
-      'sort -o .agent-dev/approvals.jsonl .agent-dev/approvals.jsonl',
-      'uniq .agent-dev/approvals.jsonl .agent-dev/approval-uses.jsonl',
-      'git checkout -- .agent-dev/approvals.jsonl',
-      'git log --output=.agent-dev/approvals.jsonl',
-      'rg --pre ./x approvals .agent-dev/approvals.jsonl',
-      'find .agent-dev -name approvals.jsonl -delete',
-      'node -e "1" .agent-dev/approvals.jsonl',
-      'node scripts/solo-check.mjs approve --kind pfs --target F-001 # approvals.jsonl',
-      'cat .agent-dev/approvals.jsonl &> .agent-dev/approval-uses.jsonl',
-      'echo x >| .agent-dev/APPROVALS.JSONL',
-      "cat '.agent-dev/approvals.jsonl",
-      'cat .agent-dev/approvals.jsonl; solo approve --kind decision --target x',
-    ];
-    for (const c of writes) {
-      const r = bash(c);
-      assert.equal(r.status, 2, c);
-      assert.match(r.stderr, /reserved for the developer|only the developer records approvals/, c);
+    for (const [k, [command, effect]] of mutations.entries()) {
+      const { pre, post } = bashRound(root, `write-${k}`, command, effect);
+      assert.equal(pre.status, 0, command);
+      assert.equal(post.status, 2, command);
+      assert.match(post.stderr, /ledger changed while your Bash command ran/, command);
+      assert.equal(readFileSync(file, 'utf8'), genuine, command);
+      assert.equal(readFileSync(uses, 'utf8'), consumed, command);
     }
+    assert.equal(JSON.parse(solo(root, 'approval-status', '--kind', 'decision', '--target', 'D-1', '--json').stdout).status, 'exhausted');
+    assert.equal(JSON.parse(solo(root, 'approval-status', '--kind', 'pfs', '--target', 'F-001', '--json').stdout).status, 'missing');
+  });
+
+  test('appending uses only consumes approvals, so it is kept', () => {
+    const root = baseline();
+    assert.equal(solo(root, 'approve', '--kind', 'decision', '--target', 'D-1', '--by', 'developer').status, 0);
+    const id = JSON.parse(readFileSync(join(root, '.agent-dev/approvals.jsonl'), 'utf8')).id;
+    const line = JSON.stringify({ approval_id: id, target: 'D-1', timestamp: '2026-12-10T10:00:00Z' }) + '\n';
+    const { post } = bashRound(root, 'use', 'true', () => appendFileSync(join(root, '.agent-dev/approval-uses.jsonl'), line));
+    assert.equal(post.status, 0, post.stderr);
+    assert.equal(readFileSync(join(root, '.agent-dev/approval-uses.jsonl'), 'utf8'), line);
+  });
+
+  test('a missing snapshot fails closed', () => {
+    const root = baseline();
+    const r = hook(root, 'post-tool-use', { tool_name: 'Bash', tool_use_id: 'never-seen', tool_input: { command: 'true' } });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /no ledger snapshot/);
   });
 
   test('gated interop tools need one unused approval per invocation', () => {
@@ -470,13 +632,29 @@ describe('Claude Code hook', () => {
     const run = (command) => hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command } });
     const denied = run('./tools/seed --rows 3');
     assert.equal(denied.status, 2);
-    assert.match(denied.stderr, /requires developer approval/);
+    assert.match(denied.stderr, /requires a developer approval for each invocation \(approval status: missing\)/);
     assert.equal(run('./tools/seeder --rows 3').status, 0, 'a different command is not the tool');
 
     assert.equal(cli(root, 'approve', '--kind', 'interop-invocation', '--target', 'seed-data', '--by', 'tester').status, 0);
     assert.equal(run('cd app && ./tools/seed --rows 3').status, 0);
-    assert.equal(run('./tools/seed --rows 3').status, 2, 'the approval was used up');
+    const used = run('./tools/seed --rows 3');
+    assert.equal(used.status, 2, 'the approval was used up');
+    assert.match(used.stderr, /approval status: exhausted/);
+    const [use] = readFileSync(join(root, '.agent-dev/approval-uses.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(Object.keys(use), ['approval_id', 'target', 'timestamp', 'command']);
     assert.deepEqual(messages(root), []);
+  });
+
+  test('an invocation approval is bound to the manifest it was granted for', () => {
+    const root = baseline();
+    const run = (command) => hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command } });
+    const manifest = join(root, '.agent-dev/interop/seed-data.yaml');
+    const r = cli(root, 'approve', '--kind', 'interop-invocation', '--target', 'seed-data', '--by', 'tester', '--json');
+    assert.equal(JSON.parse(r.stdout).revision, fileRevision(readFileSync(manifest, 'utf8')));
+    writeFileSync(manifest, readFileSync(manifest, 'utf8').replace('./tools/seed', './tools/drop-db'));
+    const blocked = run('./tools/drop-db');
+    assert.equal(blocked.status, 2);
+    assert.match(blocked.stderr, /approval status: stale/);
   });
 
   test('manifest edits may tighten but not loosen authority without approval', () => {

@@ -33,7 +33,7 @@ Needs Node 26 or later. Installed from GitHub; the package is not on the npm reg
 
 ```
 npm install -g github:tricko3D/solofactory          # latest main
-npm install -g github:tricko3D/solofactory#v0.5.0   # a tag, branch or commit
+npm install -g github:tricko3D/solofactory#v0.6.0   # a tag, branch or commit
 solo --version
 ```
 
@@ -78,10 +78,28 @@ The record checker (Node 26 or later, no dependencies) checks the records mechan
 
 The Claude Code plugin also installs hooks (`hooks/hooks.json`), active only in projects that have `.agent-dev/` or `.features/`:
 
-- **PreToolUse** blocks agent writes to `.agent-dev/approvals.jsonl` and `.agent-dev/approval-uses.jsonl` and agent runs of `solo approve` or `solo-check approve` under any of their names; a Bash command that names either file runs only if every part of it is an allowlisted read (`cat`, `head`, `tail`, `grep`, `jq`, `wc`, `diff`, `git log`/`show`/`diff`, `solo validate`, â€¦) with no output redirection, substitution or subshell. It also requires one unused developer approval each time a Bash command runs an interop tool whose manifest sets `developer_approval_required: true` (or a missing or malformed flag), and blocks manifest edits that loosen a tool's authority without an `interop-permission` approval.
+- **PreToolUse** denies Write, Edit, MultiEdit and NotebookEdit on `.agent-dev/approvals.jsonl` and `.agent-dev/approval-uses.jsonl`, resolving symlinks, hard links and case variants. It requires a usable developer approval, granted for the manifest's current revision, each time a Bash command runs an interop tool whose manifest sets `developer_approval_required: true` (or a missing or malformed flag), and records the use. It blocks manifest edits that loosen a tool's authority without an `interop-permission` approval. Before every Bash command it snapshots the ledger.
+- **PostToolUse / PostToolUseFailure** compare the ledger with that snapshot after every Bash command. Any change other than appended uses is restored and reported to Claude, whatever made it: a redirection, a script, `solo approve` run by the agent, or a git operation.
 - **Stop** runs `solo-check validate` and asks Claude to continue, once, while records are invalid.
 
-The hooks are a guard, not a sandbox: a process with unrestricted shell access can still change files by routes the hook does not recognise. Use Claude Code permission rules or a sandbox for hard isolation. Skills installed with `npx skills`, or used in another agent, get `solo-check` but not the hooks; there the approval gate is instruction-only.
+Reading approval records is never restricted: use the Read tool, any shell command, or `solo approvals` and `solo approval-status`.
+
+### Trust boundary
+
+The agent's shell runs with your operating-system permissions, so the hooks are guards, not a security boundary. The Bash check cannot see processes that outlive the command, Monitor commands, MCP tools or changes made outside Claude Code. Without a sandbox, an agent could also alter the hook's snapshot store. For an operating-system boundary, merge [`templates/claude-settings.json`](templates/claude-settings.json) into the project's `.claude/settings.json`:
+
+```json
+{
+  "permissions": { "deny": ["Edit(/.agent-dev/approvals.jsonl)", "Edit(/.agent-dev/approval-uses.jsonl)"] },
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": { "denyWrite": [".agent-dev/approvals.jsonl", ".agent-dev/approval-uses.jsonl"] }
+  }
+}
+```
+
+With these settings, Bash commands run in Claude Code's sandbox and cannot write the ledger, and the agent cannot rerun a command outside the sandbox. Hooks and your own terminal stay outside the sandbox, so `solo approve` and use recording keep working. Git operations that rewrite the ledger, such as checkout or pull, then fail inside the sandbox, so run those yourself. Plugins cannot install settings, so this step is yours. Skills installed with `npx skills`, or used in another agent, get `solo-check` but not the hooks; there the approval gate is instruction-only.
 
 ## The solo command
 
@@ -90,6 +108,9 @@ solo validate [--root DIR] [--json]                 # every record; exit 1 on er
 solo stale [--root DIR] [--since REV] [--json]      # verified claims whose source entry points changed; unmapped changes (needs git)
 solo metrics [--root DIR] [--json]                  # friction and run metrics as rates with numerators and denominators
 solo hash FILE [--json]                             # the Revision to set in a planned.md or verification.md
+solo approval-status --kind KIND --target ID [--revision REV] [--id ID] [--root DIR] [--json]
+                                                   # the usable approval, or why none is; exit 1 if none
+solo approvals [--kind KIND] [--target ID] [--root DIR] [--json]   # every approval record and its validity
 solo approve --kind KIND --target ID [--by NAME] [--revision REV] [--scope TEXT]
             [--uses N] [--expires ISO-DATETIME] [--root DIR] [--json]   # developer only
 solo --help | solo <command> --help | solo help <command> | solo --version
@@ -100,7 +121,7 @@ Without `--root`, a command acts on the nearest directory at or above the curren
 | Exit code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | The check found problems: `validate` errors or `stale` claims |
+| 1 | The check found problems: `validate` errors, `stale` claims, no usable approval for `approval-status`, or an invalid ledger for `approvals` |
 | 2 | Invalid arguments |
 | 3 | No usable context: Node older than 26, no SoloFactory project, an incompatible record format, a missing file or no git repository |
 
@@ -134,6 +155,25 @@ Without the `solo` command, run `node <plugin>/runtime/solo-check.mjs approve â€
 
 Kinds: `pfs`, `strategy`, `run-config`, `interop-invocation` (one use by default), `interop-permission`, `exception`, `decision`. `--expires` and `--uses` bound an approval. For specs, the command prints the `Status`, `Revision` and `Approval` lines to set.
 
+Agents find approvals themselves; you never relay an ID:
+
+```
+$ solo approval-status --kind pfs --target F-001
+valid A-20261210T120000Z-0a1b (pfs F-001 @ sha256:0123456789abcdef) decided by Developer Name at 2026-12-10T12:00:00.000Z
+```
+
+With `--json` the result carries `status`, `valid`, `kind`, `target`, `revision`, the `approval` record, `uses_remaining`, every `candidates` record with the reasons it was rejected, and `ledger_problems`.
+
+`solo-check` decides validity from the ledger alone:
+
+- An approval matches its kind and target.
+- `pfs` and `strategy` approvals must carry the spec's current revision. `interop-invocation` approvals carry the manifest's revision; records from before 0.6.0 have none and are not revision-bound.
+- It must not have expired or used up its uses.
+- Status `stale`, `expired`, `exhausted`, `scope-mismatch` (the ID belongs to another kind or target) or `missing` explains a rejection.
+- A malformed record (`malformed`) or a duplicated ID (`ambiguous`) is never usable. An unreadable ledger, or a use of an unknown approval (`ledger-invalid`), makes every approval unusable until you repair it.
+
+Only the SoloFactory hook records uses. To withdraw an approval early, set its `expires_at` to the current time; deleting a line that has recorded uses invalidates the whole ledger.
+
 ## Host requirements
 
 The host supplies execution, persistence, tool dispatch and evidence capture. In Claude Code, the plugin's hooks enforce approvals as described above; elsewhere, approval enforcement is the host's job. Skills alone cannot launch workers. No particular provider, framework or programming language is required.
@@ -150,7 +190,7 @@ The layout `solo` reads:
 .agent-dev/solo.json                                # optional: {"format": 1}
 .agent-dev/config.yaml
 .agent-dev/approvals.jsonl                         # written only by solo approve
-.agent-dev/approval-uses.jsonl                     # written only by the hook
+.agent-dev/approval-uses.jsonl                     # appended only by the hook
 .agent-dev/runs/<run-id>/plan.yaml
 .agent-dev/runs/<run-id>/events.jsonl
 .agent-dev/runs/<run-id>/metrics.json

@@ -1,19 +1,10 @@
 #!/usr/bin/env node
-// Claude Code hook for SoloFactory projects (a project with .agent-dev/ or .features/).
-//   pre-tool-use: blocks agent writes to approval records (Bash commands that name them pass only
-//                 when every part is an allowlisted read with no file output), blocks running `solo approve`
-//                 or `solo-check approve`,
-//                 requires a developer approval before a Bash command runs an interop tool whose
-//                 manifest sets developer_approval_required: true, and blocks manifest edits that
-//                 loosen a tool's authority without an interop-permission approval.
-//   stop:         runs `solo-check validate` and asks Claude to continue if records are invalid.
-// Blocking uses exit code 2 with the reason on stderr. A guard, not a sandbox: a determined
-// process with unrestricted shell access can still write files the hook never sees.
-import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
-  APPROVALS_FILE, APPROVAL_USES_FILE, STATE_DIR, findApproval, isAidProject, loadApprovalUses,
-  loadApprovals, parseYaml, validateProject,
+  APPROVAL_USES_FILE, LEDGER_FILES, STATE_DIR, consumeApproval, isAidProject, parseYaml, resolveApproval, validateProject,
 } from './solo-lib.mjs';
 
 const block = (msg) => { process.stderr.write(`SoloFactory: ${msg}\n`); process.exit(2); };
@@ -28,14 +19,37 @@ const mode = process.argv[2];
 const root = resolve(process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd());
 if (!isAidProject(root)) allow();
 
-const relPath = (p) => {
-  const abs = isAbsolute(p) ? p : resolve(input.cwd || root, p);
-  const rel = relative(root, abs);
-  return rel.startsWith('..') || isAbsolute(rel) ? null : rel.split(sep).join('/');
-};
-const PROTECTED = [APPROVALS_FILE, APPROVAL_USES_FILE];
-const isProtected = (rel) => rel !== null && PROTECTED.some((p) => rel.toLowerCase() === p.toLowerCase());
+const snapshotsRoot = join(process.env.CLAUDE_PLUGIN_DATA || join(tmpdir(), 'solo-hook'), 'ledger-snapshots');
+const hookStateDir = join(snapshotsRoot, createHash('sha256').update(root).digest('hex').slice(0, 16));
 const AUTHORITY_FIELDS = ['developer_approval_required', 'permission_level', 'entrypoint', 'side_effects'];
+const APPROVE_IN_TERMINAL = 'Ask the developer to record it in their own terminal with "solo approve" (or "solo-check approve").';
+
+const realOrNull = (p) => { try { return realpathSync(p); } catch { return null; } };
+const fileIdentity = (p) => { try { const s = statSync(p); return `${s.dev}:${s.ino}`; } catch { return null; } };
+
+function resolvedTarget(p) {
+  const abs = isAbsolute(p) ? p : resolve(input.cwd || root, p);
+  const parent = realOrNull(dirname(abs));
+  return { abs, real: realOrNull(abs) ?? (parent ? join(parent, basename(abs)) : abs) };
+}
+
+const isInside = (dir, p) => { const rel = relative(dir, p); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
+const sameFile = (a, b) => (process.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase());
+
+function writesProtectedFile(p) {
+  const { abs, real } = resolvedTarget(p);
+  const identity = fileIdentity(abs);
+  const protectedFiles = LEDGER_FILES.map((f) => join(root, f));
+  const aliasesLedger = protectedFiles.some((f) => sameFile(abs, f)
+    || sameFile(real, realOrNull(f) ?? f)
+    || (identity !== null && identity === fileIdentity(f)));
+  return aliasesLedger || isInside(snapshotsRoot, abs) || isInside(realOrNull(snapshotsRoot) ?? snapshotsRoot, real);
+}
+
+function projectRelative(p) {
+  const rel = relative(root, resolvedTarget(p).abs);
+  return rel.startsWith('..') || isAbsolute(rel) ? null : rel.split(sep).join('/');
+}
 
 function manifests() {
   const dir = join(root, STATE_DIR, 'interop');
@@ -66,150 +80,108 @@ function checkManifestEdit(tool, ti, rel) {
   const current = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
   const next = resultingContent(tool, ti, current);
   const name = rel.split('/').pop().replace(/\.ya?ml$/, '');
-  if (next === null) return; // the edit will fail on its own; nothing to judge
+  const editWillFailOnItsOwn = next === null;
+  if (editWillFailOnItsOwn) return;
   let after;
   try { after = parseYaml(next, rel); } catch (e) { block(`interop manifest ${rel} would not parse (${e.message}); authority files must stay valid.`); }
   let before = null;
   try { before = current === null ? null : parseYaml(current, rel); } catch { before = null; }
-  if (after?.developer_approval_required === true) return; // gated: never a loosening
+  const staysGated = after?.developer_approval_required === true;
+  if (staysGated) return;
   const changed = before === null || AUTHORITY_FIELDS.some((k) => JSON.stringify(before?.[k] ?? null) !== JSON.stringify(after?.[k] ?? null));
   if (!changed) return;
-  const { approvals } = loadApprovals(root);
-  if (findApproval(approvals, { kind: 'interop-permission', target: name })) return;
+  if (resolveApproval(root, { kind: 'interop-permission', target: name }).valid) return;
   block(`${rel} would let "${name}" run without per-invocation approval, or change its authority (${AUTHORITY_FIELDS.join(', ')}). `
-    + `Ask the developer to record an approval in their own terminal: solo-check approve --kind interop-permission --target ${name} --scope "<what changes>"`);
+    + `It needs an interop-permission approval. ${APPROVE_IN_TERMINAL} Example: solo approve --kind interop-permission --target ${name} --scope "<what changes>"`);
 }
 
-function splitSimpleCommandsOrNullIfUnmodelled(command) {
-  const segments = [];
-  let words = [], redirects = [], word = '', inWord = false, quote = null;
-  const endWord = () => { if (inWord) words.push(word); word = ''; inWord = false; };
-  const endSegment = () => { endWord(); if (words.length || redirects.length) segments.push({ words, redirects }); words = []; redirects = []; };
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (quote === "'") { if (c === "'") quote = null; else word += c; continue; }
-    if (quote === '"') {
-      if (c === '"') quote = null;
-      else if (c === '`' || (c === '$' && command[i + 1] === '(')) return null;
-      else if (c === '\\' && i + 1 < command.length) word += command[++i];
-      else word += c;
-      continue;
-    }
-    if (c === "'" || c === '"') { quote = c; inWord = true; continue; }
-    if (c === '\\') { if (i + 1 < command.length) { word += command[++i]; inWord = true; } continue; }
-    if (c === '`' || c === '(' || c === ')' || c === '{' || c === '}') return null;
-    if (c === '$' && command[i + 1] === '(') return null;
-    if (c === ' ' || c === '\t') { endWord(); continue; }
-    if (c === ';' || c === '\n' || c === '|' || c === '&') {
-      const redirectsBothStreams = c === '&' && command[i + 1] === '>';
-      if (redirectsBothStreams) return null;
-      endSegment();
-      if ((c === '|' || c === '&') && command[i + 1] === c) i++;
-      continue;
-    }
-    if (c === '<') {
-      const heredocOrProcessSubstitution = command[i + 1] === '<' || command[i + 1] === '(';
-      if (heredocOrProcessSubstitution) return null;
-      endWord(); continue;
-    }
-    if (c === '>') {
-      if (command[i + 1] === '(') return null;
-      const wordIsFileDescriptor = inWord && /^\d+$/.test(word);
-      if (wordIsFileDescriptor) { word = ''; inWord = false; } else endWord();
-      let j = i + 1;
-      if (command[j] === '>' || command[j] === '|') j++;
-      if (command[j] === '&') { j++; while (/\d/.test(command[j] ?? '')) j++; redirects.push('&'); i = j - 1; continue; }
-      while (command[j] === ' ' || command[j] === '\t') j++;
-      let k = j;
-      while (k < command.length && !/[\s;&|<>()]/.test(command[k])) k++;
-      const target = command.slice(j, k);
-      if (!target || /['"`$\\]/.test(target)) return null;
-      redirects.push(target);
-      i = k - 1;
-      continue;
-    }
-    word += c; inWord = true;
-  }
-  if (quote) return null;
-  endSegment();
-  return segments;
-}
-
-const READ_ONLY = new Set(['cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'cut', 'nl', 'ls', 'stat',
-  'cmp', 'diff', 'md5', 'md5sum', 'shasum', 'sha1sum', 'sha256sum', 'jq', 'tr', 'column', 'echo', 'printf', 'true', 'pwd', 'cd']);
-const READ_ONLY_GIT = new Set(['log', 'show', 'diff', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'cat-file']);
-const READ_ONLY_SOLO_CHECK = new Set(['validate', 'stale', 'metrics', 'hash']);
-const SAFE_REDIRECTS = new Set(['/dev/null', '&']);
-const RG_OPTION_THAT_RUNS_COMMANDS = /^--pre\b/;
-const SORT_OPTION_THAT_WRITES = /^--output|^-[a-zA-Z]*o/;
-const GIT_OPTION_THAT_WRITES_OR_RUNS_COMMANDS = /^(--output|--open-files-in-pager|--ext-diff|-O)/;
-const SOLO_PROGRAM = /(^|[\\/])(solo|solo-check|solofactory)(\.mjs|\.cmd)?$/;
-const APPROVE_COMMAND = /(^|[\s;&|(`'"\\/=])(solo|solo-check|solofactory)(\.mjs|\.cmd)?\b[^;&|\n]*?(^|[\s'"])approve(?=$|[\s;&|)'"`])/;
-
-function readOnlySegment({ words, redirects }) {
-  if (redirects.some((r) => !SAFE_REDIRECTS.has(r))) return false;
-  if (!words.length) return true;
-  const [cmd, ...args] = words;
-  const name = cmd.split('/').pop();
-  if (READ_ONLY.has(name)) return true;
-  if (name === 'rg') return !args.some((a) => RG_OPTION_THAT_RUNS_COMMANDS.test(a));
-  if (name === 'sort') return !args.some((a) => SORT_OPTION_THAT_WRITES.test(a));
-  if (name === 'uniq') return args.filter((a) => !a.startsWith('-')).length <= 1;
-  const gitSubcommandFirst = READ_ONLY_GIT.has(args[0]);
-  if (name === 'git') return gitSubcommandFirst && !args.some((a) => GIT_OPTION_THAT_WRITES_OR_RUNS_COMMANDS.test(a));
-  const soloCheck = (a) => SOLO_PROGRAM.test(a ?? '');
-  if (name === 'node') return soloCheck(args[0]) && READ_ONLY_SOLO_CHECK.has(args[1]);
-  if (soloCheck(cmd)) return READ_ONLY_SOLO_CHECK.has(args[0]);
-  return false;
-}
-
-function isReadOnlyCommand(command) {
-  const segments = splitSimpleCommandsOrNullIfUnmodelled(command);
-  return segments !== null && segments.every(readOnlySegment);
-}
-
-function checkBash(command) {
-  const lowered = command.toLowerCase();
-  if (PROTECTED.some((p) => lowered.includes(p.split('/').pop())) && !isReadOnlyCommand(command)) {
-    block(`commands that change ${PROTECTED.join(' or ')} are reserved for the developer. Reading them is allowed with plain `
-      + `read-only commands (cat, head, tail, grep, jq, wc, diff, git log/show/diff, solo-check validate) and no output redirection.`);
-  }
-  if (APPROVE_COMMAND.test(command)) block('only the developer records approvals. Ask them to run "solo approve" (or "solo-check approve") in their own terminal.');
-  const { approvals } = loadApprovals(root);
-  const { uses } = loadApprovalUses(root);
+function gateInteropInvocations(command) {
   for (const { name, doc } of manifests()) {
     const entry = typeof doc?.entrypoint === 'string' ? doc.entrypoint.trim() : '';
     if (!entry) continue;
-    const re = new RegExp(`(^|[\\s;&|(\`'"/])${entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[\\s;&|)\`'"])`);
-    if (!re.test(command)) continue;
-    if (doc?.developer_approval_required === false) continue;
-    // true, missing or malformed flags all require approval (fail closed)
-    const a = findApproval(approvals, { kind: 'interop-invocation', target: name, uses });
-    if (!a) {
-      block(`interop tool "${name}" requires developer approval for each invocation. Ask the developer to run in their own terminal: `
-        + `solo-check approve --kind interop-invocation --target ${name} --scope "<this invocation>"`);
+    const invokes = new RegExp(`(^|[\\s;&|(\`'"/])${entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[\\s;&|)\`'"])`);
+    if (!invokes.test(command)) continue;
+    const explicitlyUngated = doc?.developer_approval_required === false;
+    if (explicitlyUngated) continue;
+    const res = resolveApproval(root, { kind: 'interop-invocation', target: name });
+    if (!res.valid) {
+      block(`interop tool "${name}" requires a developer approval for each invocation (approval status: ${res.status}). `
+        + `${APPROVE_IN_TERMINAL} Example: solo approve --kind interop-invocation --target ${name} --scope "<this invocation>"`);
     }
-    appendFileSync(join(root, APPROVAL_USES_FILE), JSON.stringify({ approval_id: a.id, target: name, timestamp: new Date().toISOString(), command: command.slice(0, 500) }) + '\n');
+    consumeApproval(root, res.approval, { command: command.slice(0, 500) });
   }
+}
+
+const snapshotFile = () => join(hookStateDir, `${String(input.tool_use_id ?? 'unknown').replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
+const readLedgerFiles = () => Object.fromEntries(LEDGER_FILES.map((f) => {
+  const abs = join(root, f);
+  return [f, existsSync(abs) ? readFileSync(abs, 'utf8') : null];
+}));
+
+function discardAbandonedSnapshots() {
+  const dayAgo = Date.now() - 24 * 3600 * 1000;
+  for (const f of existsSync(hookStateDir) ? readdirSync(hookStateDir) : []) {
+    const abs = join(hookStateDir, f);
+    if ((statSync(abs, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) < dayAgo) rmSync(abs, { force: true });
+  }
+}
+
+function snapshotLedger() {
+  mkdirSync(hookStateDir, { recursive: true });
+  discardAbandonedSnapshots();
+  writeFileSync(snapshotFile(), JSON.stringify(readLedgerFiles()));
+}
+
+function restore(file, content) {
+  const abs = join(root, file);
+  if (content === null) rmSync(abs, { force: true });
+  else { mkdirSync(dirname(abs), { recursive: true }); writeFileSync(abs, content); }
+}
+
+const onlyConsumesApprovals = (file, before, after) => file === APPROVAL_USES_FILE && after !== null && after.startsWith(before ?? '');
+
+function verifyLedgerUnchanged() {
+  const file = snapshotFile();
+  if (!existsSync(file)) block(`no ledger snapshot for this Bash command, so SoloFactory cannot confirm it left ${LEDGER_FILES.join(' and ')} unchanged. Run "solo validate" and report the gap to the developer.`);
+  const before = JSON.parse(readFileSync(file, 'utf8'));
+  rmSync(file, { force: true });
+  const after = readLedgerFiles();
+  const reverted = [];
+  for (const f of LEDGER_FILES) {
+    if (before[f] === after[f] || onlyConsumesApprovals(f, before[f], after[f])) continue;
+    restore(f, before[f]);
+    reverted.push({ file: f, discarded: after[f] });
+  }
+  if (!reverted.length) return;
+  const detail = reverted.map((r) => `${r.file}${r.discarded === null ? ' (deleted)' : `:\n${r.discarded.slice(-2000)}`}`).join('\n');
+  block(`the approval ledger changed while your Bash command ran, so SoloFactory restored it to its state before the command. `
+    + 'Only the developer grants approvals (solo approve), and only the SoloFactory hook records their use. '
+    + 'If the developer recorded an approval at that moment, or a git operation such as checkout or pull changed the ledger, '
+    + `tell the developer; they must redo that change themselves. Discarded content:\n${detail}`);
 }
 
 function preToolUse() {
   const tool = input.tool_name;
   const ti = input.tool_input ?? {};
   try {
-    if (tool === 'Bash') return checkBash(String(ti.command ?? ''));
+    if (tool === 'Bash') {
+      gateInteropInvocations(String(ti.command ?? ''));
+      snapshotLedger();
+      return;
+    }
     const p = ti.file_path ?? ti.notebook_path;
     if (typeof p !== 'string') return;
-    const rel = relPath(p);
-    if (rel === null) return;
-    if (isProtected(rel)) block(`${rel} holds developer approvals; agents cannot write it. Ask the developer to run "solo-check approve".`);
-    if (/^\.agent-dev\/interop\/[^/]+\.ya?ml$/i.test(rel) && ['Write', 'Edit', 'MultiEdit'].includes(tool)) checkManifestEdit(tool, ti, rel);
+    if (writesProtectedFile(p)) block(`${p} is part of the developer approval ledger or the SoloFactory hook's state; agents cannot write it. Read it, or run "solo approval-status" or "solo approvals". ${APPROVE_IN_TERMINAL}`);
+    const rel = projectRelative(p);
+    if (rel !== null && /^\.agent-dev\/interop\/[^/]+\.ya?ml$/i.test(rel) && ['Write', 'Edit', 'MultiEdit'].includes(tool)) checkManifestEdit(tool, ti, rel);
   } catch (e) {
-    // Fail closed for anything that touches the state folder; stay out of the way otherwise.
-    const touchesState = JSON.stringify(ti).includes(STATE_DIR);
-    if (touchesState) block(`hook error while checking a change to ${STATE_DIR}: ${e.message}`);
-    process.stderr.write(`SoloFactory hook warning: ${e.message}\n`);
+    block(`hook error while checking ${tool}: ${e.message}`);
   }
+}
+
+function postToolUse() {
+  if (input.tool_name !== 'Bash') return;
+  try { verifyLedgerUnchanged(); } catch (e) { block(`hook error while checking the approval ledger after a Bash command: ${e.message}`); }
 }
 
 function stop() {
@@ -221,5 +193,6 @@ function stop() {
 }
 
 if (mode === 'pre-tool-use') preToolUse();
+else if (mode === 'post-tool-use') postToolUse();
 else if (mode === 'stop') stop();
 allow();

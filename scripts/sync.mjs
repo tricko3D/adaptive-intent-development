@@ -15,7 +15,7 @@ const check = process.argv.includes('--check');
 const common = {
   references: ['contract.md', 'adaptive-harness.md'],
   assets: ['friction.csv', 'run-metrics.json', 'harness-mechanisms.yaml', 'task-execution-profile.yaml',
-    'approval-record.json', 'run-event.json', 'architecture-rules.yaml'],
+    'approval-record.json', 'run-event.json', 'architecture-rules.yaml', 'claude-settings.json'],
   scripts: ['solo-lib.mjs', 'solo-check.mjs'],
 };
 
@@ -34,7 +34,7 @@ const skills = {
 };
 
 // Backticked hyphenated words in SKILL.md that are not skill names.
-const notSkills = new Set(['solo-check', 'long-running', 'timed-out', 'in-progress', 'disable-model-invocation', 'interop-invocation',
+const notSkills = new Set(['solo-check', 'approval-status', 'long-running', 'timed-out', 'in-progress', 'disable-model-invocation', 'interop-invocation',
   'interop-permission', 'run-config', 'architecture-rules', 'measured-value', 'review-candidate', 'retired-mechanism']);
 
 const sources = { references: 'playbook', assets: 'templates', scripts: 'runtime' };

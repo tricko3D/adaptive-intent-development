@@ -1,5 +1,5 @@
 {
-  "description": "SoloFactory: protect developer approval records, require approval before gated interop tools run, block manifest edits that loosen tool authority, and validate SoloFactory records before Claude stops. Active only in projects that have .agent-dev/ or .features/.",
+  "description": "SoloFactory: keep agents from writing the developer approval ledger, require approval before gated interop tools run and record each use, block manifest edits that loosen tool authority, restore the ledger if a Bash command changes it, and validate SoloFactory records before Claude stops. Active only in projects that have .agent-dev/ or .features/.",
   "hooks": {
     "PreToolUse": [
       {
@@ -10,6 +10,30 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/solo-hook.mjs\" pre-tool-use",
             "timeout": 30,
             "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/solo-hook.mjs\" post-tool-use",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/solo-hook.mjs\" post-tool-use",
+            "timeout": 30
           }
         ]
       }
