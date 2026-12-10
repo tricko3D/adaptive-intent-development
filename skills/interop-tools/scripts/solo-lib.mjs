@@ -10,6 +10,13 @@ export const STATE_DIR = '.agent-dev';
 export const APPROVALS_FILE = `${STATE_DIR}/approvals.jsonl`;
 export const APPROVAL_USES_FILE = `${STATE_DIR}/approval-uses.jsonl`;
 
+// SOLO_VERSION is the release (kept equal to package.json and the plugin manifest by
+// scripts/sync.mjs). FORMAT_VERSION is the project-record format this runtime reads and
+// writes; a project may declare its format in FORMAT_FILE as {"format": N}. No file means 1.
+export const SOLO_VERSION = '0.5.0';
+export const FORMAT_VERSION = 1;
+export const FORMAT_FILE = `${STATE_DIR}/solo.json`;
+
 export const APPROVAL_KINDS = ['pfs', 'strategy', 'run-config', 'interop-invocation', 'interop-permission', 'exception', 'decision'];
 export const VFS_ROW_STATUS = ['unverified', 'verified', 'failed', 'unreachable', 'stale'];
 export const VFS_STATUS = ['unverified', 'partial', 'verified', 'failed', 'stale'];
@@ -402,6 +409,32 @@ export function isAidProject(root) {
   return existsSync(join(root, STATE_DIR)) || existsSync(join(root, FEATURES_DIR));
 }
 
+/** The nearest directory at or above `start` that holds .agent-dev/ or .features/, or null. */
+export function findProjectRoot(start) {
+  let dir = resolve(start);
+  for (;;) {
+    if (isAidProject(dir)) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/** Null when this runtime can read the project's records; otherwise why it cannot. */
+export function formatProblem(root) {
+  const file = join(root, FORMAT_FILE);
+  if (!existsSync(file)) return null;
+  let doc;
+  try { doc = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { return `${FORMAT_FILE} is not valid JSON: ${e.message}`; }
+  const format = doc?.format;
+  if (!Number.isInteger(format) || format < 1) return `${FORMAT_FILE} must be a JSON object with an integer "format" >= 1`;
+  if (format > FORMAT_VERSION) {
+    return `this project uses SoloFactory record format ${format}, but SoloFactory ${SOLO_VERSION} supports format ${FORMAT_VERSION}. `
+      + 'Update the solo CLI and the Claude Code plugin before working on it.';
+  }
+  return null;
+}
+
 /**
  * Validate every SoloFactory record under `root`. Returns { errors, warnings }, each an array of
  * { file, line, message } with paths relative to the root.
@@ -418,6 +451,9 @@ export function validateProject(root) {
   const checkRefs = (abs, line, refs, what) => {
     for (const r of refs) if (!refExists(root, abs, r)) err(abs, line, `${what} "${r.target}" does not exist in the project`);
   };
+
+  const format = formatProblem(root);
+  if (format) { err(join(root, FORMAT_FILE), null, format); return { errors, warnings }; }
 
   // Approvals
   const { approvals, errors: approvalParse } = loadApprovals(root);

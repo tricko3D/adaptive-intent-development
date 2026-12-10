@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Claude Code hook for SoloFactory projects (a project with .agent-dev/ or .features/).
 //   pre-tool-use: blocks agent writes to approval records (Bash commands that name them pass only
-//                 when every part is an allowlisted read with no file output), blocks running `solo-check approve`,
+//                 when every part is an allowlisted read with no file output), blocks running `solo approve`
+//                 or `solo-check approve`,
 //                 requires a developer approval before a Bash command runs an interop tool whose
 //                 manifest sets developer_approval_required: true, and blocks manifest edits that
 //                 loosen a tool's authority without an interop-permission approval.
@@ -140,6 +141,11 @@ const READ_ONLY = new Set(['cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep'
 const READ_ONLY_GIT = new Set(['log', 'show', 'diff', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'cat-file']);
 const READ_ONLY_SOLO_CHECK = new Set(['validate', 'stale', 'metrics', 'hash']);
 const SAFE_REDIRECTS = new Set(['/dev/null', '&']);
+// The SoloFactory CLI under any of its names: solo-check(.mjs) in a skill or the plugin, solo / solo.mjs
+// installed from package.json, or the package name as npx runs it.
+const SOLO_PROGRAM = /(^|[\\/])(solo|solo-check|solofactory)(\.mjs|\.cmd)?$/;
+// Any of those names followed, within the same simple command, by the word "approve".
+const APPROVE_COMMAND = /(^|[\s;&|(`'"\\/=])(solo|solo-check|solofactory)(\.mjs|\.cmd)?\b[^;&|\n]*?(^|[\s'"])approve(?=$|[\s;&|)'"`])/;
 
 function readOnlySegment({ words, redirects }) {
   if (redirects.some((r) => !SAFE_REDIRECTS.has(r))) return false;
@@ -152,7 +158,7 @@ function readOnlySegment({ words, redirects }) {
   if (name === 'uniq') return args.filter((a) => !a.startsWith('-')).length <= 1;
   // global options (-c, -C, --git-dir) are not modelled; --output writes, -O and --ext-diff run commands
   if (name === 'git') return READ_ONLY_GIT.has(args[0]) && !args.some((a) => /^(--output|--open-files-in-pager|--ext-diff|-O)/.test(a));
-  const soloCheck = (a) => /(^|\/)solo-check(\.mjs)?$/.test(a ?? '');
+  const soloCheck = (a) => SOLO_PROGRAM.test(a ?? '');
   if (name === 'node') return soloCheck(args[0]) && READ_ONLY_SOLO_CHECK.has(args[1]);
   if (soloCheck(cmd)) return READ_ONLY_SOLO_CHECK.has(args[0]);
   return false;
@@ -170,7 +176,7 @@ function checkBash(command) {
     block(`commands that change ${PROTECTED.join(' or ')} are reserved for the developer. Reading them is allowed with plain `
       + `read-only commands (cat, head, tail, grep, jq, wc, diff, git log/show/diff, solo-check validate) and no output redirection.`);
   }
-  if (/solo-check(\.mjs)?["']?\s+approve\b/.test(command)) block('only the developer records approvals. Ask them to run "solo-check approve" in their own terminal.');
+  if (APPROVE_COMMAND.test(command)) block('only the developer records approvals. Ask them to run "solo approve" (or "solo-check approve") in their own terminal.');
   const { approvals } = loadApprovals(root);
   const { uses } = loadApprovalUses(root);
   for (const { name, doc } of manifests()) {

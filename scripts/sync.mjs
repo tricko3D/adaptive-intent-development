@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseYaml } from '../runtime/solo-lib.mjs';
+import { SOLO_VERSION, parseYaml } from '../runtime/solo-lib.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
@@ -52,6 +52,16 @@ const linkTargets = (text) => [...text.matchAll(/\]\(([^)\s]+)\)/g)]
 const checkLinks = (text, fromDir, label) => {
   for (const t of linkTargets(text)) if (!existsSync(join(fromDir, t))) errors.push(`${label}: broken link ${t}`);
 };
+
+// One release number: the runtime, the npm package (the solo CLI) and the Claude Code plugin.
+for (const f of ['package.json', '.claude-plugin/plugin.json']) {
+  const v = JSON.parse(readFileSync(join(root, f), 'utf8')).version;
+  if (v !== SOLO_VERSION) errors.push(`${f}: version ${v} differs from SOLO_VERSION ${SOLO_VERSION} in runtime/solo-lib.mjs`);
+}
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+for (const f of [...Object.values(pkg.bin ?? {}), ...(pkg.files ?? [])]) {
+  if (!existsSync(join(root, f))) errors.push(`package.json names missing file ${f}`);
+}
 
 // Templates must parse, so agents start from valid records.
 for (const f of readdirSync(join(root, 'templates'))) {

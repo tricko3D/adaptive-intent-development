@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { docRevision, parseYaml, validateProject } from '../runtime/solo-lib.mjs';
+import { SOLO_VERSION, docRevision, parseYaml, validateProject } from '../runtime/solo-lib.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECK = join(repo, 'runtime', 'solo-check.mjs');
 const HOOK = join(repo, 'runtime', 'solo-hook.mjs');
+const SoloFactory = join(repo, 'bin', 'solo.mjs');
 const temps = [];
 after(() => { for (const t of temps) rmSync(t, { recursive: true, force: true }); });
 
@@ -23,6 +24,7 @@ function write(root, files) {
   }
 }
 const cli = (cwd, ...args) => spawnSync(process.execPath, [CHECK, ...args], { cwd, encoding: 'utf8' });
+const solo = (cwd, ...args) => spawnSync(process.execPath, [SoloFactory, ...args], { cwd, encoding: 'utf8' });
 const hook = (root, mode, payload) => spawnSync(process.execPath, [HOOK, mode], {
   input: JSON.stringify({ cwd: root, ...payload }), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root },
 });
@@ -263,6 +265,118 @@ describe('solo-check metrics', () => {
   });
 });
 
+describe('solo CLI', () => {
+  test('version and help', () => {
+    const v = solo(tmp(), '--version');
+    assert.equal(v.status, 0);
+    assert.equal(v.stdout.trim(), `solo ${SOLO_VERSION} (record format 1)`);
+    assert.equal(cli(tmp(), '--version').stdout.trim(), `solo-check ${SOLO_VERSION} (record format 1)`);
+    const h = solo(tmp(), '--help');
+    assert.equal(h.status, 0);
+    for (const c of ['validate', 'stale', 'metrics', 'hash', 'approve']) assert.match(h.stdout, new RegExp(`^  ${c} `, 'm'));
+    assert.match(h.stdout, /Exit codes/);
+    for (const args of [['approve', '--help'], ['help', 'approve'], ['approve', '-h']]) {
+      const r = solo(tmp(), ...args);
+      assert.equal(r.status, 0, args.join(' '));
+      assert.match(r.stdout, /^usage: solo approve --kind KIND/);
+      assert.match(r.stdout, /--expires DATE/);
+    }
+    const bare = solo(tmp());
+    assert.equal(bare.status, 2);
+    assert.match(bare.stderr, /^usage: solo <command>/);
+  });
+
+  test('invalid arguments exit 2 with an actionable message', () => {
+    const root = baseline();
+    const cases = [
+      [['nope'], /unknown command "nope"/],
+      [['validate', '--bogus', 'x'], /validate does not take --bogus/],
+      [['validate', 'extra'], /unexpected argument extra/],
+      [['validate', '-x'], /unknown option -x/],
+      [['approve', '--kind'], /missing value for --kind/],
+      [['approve', '--kind', 'nope', '--target', 'F-001'], /--kind must be one of/],
+      [['approve', '--kind', 'decision'], /--target is required/],
+      [['approve', '--kind', 'decision', '--target', 'x', '--uses', '0'], /--uses must be an integer >= 1/],
+      [['hash'], /hash needs a file/],
+    ];
+    for (const [args, expected] of cases) {
+      const r = solo(root, ...args);
+      assert.equal(r.status, 2, args.join(' '));
+      assert.match(r.stderr, expected, args.join(' '));
+      assert.match(r.stderr, /Run "solo --help" for usage/);
+    }
+    assert.equal(readdirSync(join(root, '.agent-dev')).includes('approvals.jsonl'), false, 'no record written on bad input');
+  });
+
+  test('finds the project from a subdirectory and reports missing context with exit 3', () => {
+    const root = baseline();
+    mkdirSync(join(root, 'src/deep'), { recursive: true });
+    assert.equal(solo(join(root, 'src/deep'), 'validate').status, 0);
+    const out = solo(join(root, 'src/deep'), 'approve', '--kind', 'decision', '--target', 'D-1', '--by', 'tester');
+    assert.equal(out.status, 0, out.stderr);
+    assert.ok(existsSync(join(root, '.agent-dev/approvals.jsonl')), 'recorded at the project root');
+    assert.equal(existsSync(join(root, 'src/deep/.agent-dev')), false);
+
+    const empty = tmp();
+    for (const args of [['validate'], ['stale'], ['metrics'], ['approve', '--kind', 'decision', '--target', 'D-1']]) {
+      const r = solo(empty, ...args);
+      assert.equal(r.status, 3, args.join(' '));
+      assert.match(r.stderr, /no SoloFactory project found/);
+    }
+    assert.equal(existsSync(join(empty, '.agent-dev')), false, 'approve does not create a project');
+    let r = solo(root, 'validate', '--root', empty);
+    assert.equal(r.status, 3);
+    assert.match(r.stderr, /is not a SoloFactory project/);
+    r = solo(root, 'validate', '--root', join(empty, 'missing'));
+    assert.equal(r.status, 3);
+    r = solo(root, 'hash', 'missing.md');
+    assert.equal(r.status, 3);
+    assert.match(r.stderr, /missing.md not found/);
+  });
+
+  test('rejects a project whose record format is newer than this runtime', () => {
+    const root = baseline();
+    write(root, { '.agent-dev/solo.json': '{"format": 2}\n' });
+    for (const args of [['validate'], ['metrics'], ['approve', '--kind', 'decision', '--target', 'D-1', '--by', 'x']]) {
+      const r = solo(root, ...args);
+      assert.equal(r.status, 3, args.join(' '));
+      assert.match(r.stderr, /record format 2, but SoloFactory .* supports format 1/);
+    }
+    assert.equal(existsSync(join(root, '.agent-dev/approvals.jsonl')), false);
+    assert.match(messages(root).join('\n'), /record format 2/, 'the Stop hook sees it through validateProject');
+    write(root, { '.agent-dev/solo.json': '{"format": "1"}\n' });
+    assert.equal(solo(root, 'validate').status, 3);
+    write(root, { '.agent-dev/solo.json': '{"format": 1}\n' });
+    assert.equal(solo(root, 'validate').status, 0);
+  });
+
+  test('solo and solo-check are the same implementation', () => {
+    const root = baseline();
+    for (const args of [['validate', '--json'], ['metrics', '--json'], ['hash', '.features/F-001/planned.md']]) {
+      const a = solo(root, ...args); const b = cli(root, ...args);
+      assert.equal(a.status, b.status, args.join(' '));
+      assert.equal(a.stdout, b.stdout, args.join(' '));
+    }
+    const skillCopy = join(repo, 'skills', 'build', 'scripts', 'solo-check.mjs');
+    const c = spawnSync(process.execPath, [skillCopy, 'hash', '.features/F-001/planned.md'], { cwd: root, encoding: 'utf8' });
+    assert.equal(c.stdout, cli(root, 'hash', '.features/F-001/planned.md').stdout);
+  });
+
+  test('machine-readable output for hash and approve keeps the record format', () => {
+    const root = baseline();
+    const h = JSON.parse(solo(root, 'hash', '.features/F-001/planned.md', '--json').stdout);
+    assert.equal(h.revision, docRevision(readFileSync(join(root, '.features/F-001/planned.md'), 'utf8')));
+    const r = solo(root, 'approve', '--kind', 'pfs', '--target', 'F-001', '--by', 'tester', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    const record = JSON.parse(r.stdout);
+    const stored = JSON.parse(readFileSync(join(root, '.agent-dev/approvals.jsonl'), 'utf8').trim());
+    assert.deepEqual(record, stored);
+    assert.deepEqual(Object.keys(stored), ['id', 'kind', 'target', 'revision', 'scope', 'decided_by', 'timestamp', 'expires_at', 'uses']);
+    assert.equal(stored.revision, h.revision);
+    assert.deepEqual(messages(root), []);
+  });
+});
+
 describe('Claude Code hook', () => {
   test('does nothing outside SoloFactory projects', () => {
     const r = hook(tmp(), 'pre-tool-use', { tool_name: 'Write', tool_input: { file_path: 'x/.agent-dev/approvals.jsonl', content: '' } });
@@ -275,6 +389,24 @@ describe('Claude Code hook', () => {
     assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command: 'echo {} >> .agent-dev/approvals.jsonl' } }).status, 2);
     assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command: 'node skills/x/scripts/solo-check.mjs approve --kind pfs --target F-001' } }).status, 2);
     assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command: 'node scripts/solo-check.mjs validate' } }).status, 0);
+    const approveForms = [
+      'solo approve --kind pfs --target F-001',
+      'solo --root . approve --kind pfs --target F-001',
+      'node bin/solo.mjs approve --kind decision --target x',
+      'npx solofactory approve --kind decision --target x',
+      'npm exec -- solo approve --kind decision --target x',
+      'cd app && solo approve --kind decision --target x',
+      'sh -c "solo approve --kind decision --target x"',
+      'solo.cmd approve --kind decision --target x',
+    ];
+    for (const command of approveForms) {
+      const r = hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command } });
+      assert.equal(r.status, 2, command);
+      assert.match(r.stderr, /only the developer records approvals/, command);
+    }
+    for (const command of ['solo validate', 'solo --help', 'grep -n approve runtime/solo-check.mjs', 'solo validate; echo approved']) {
+      assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command } }).status, 0, command);
+    }
   });
 
   test('agents may read approval records but not change them through Bash', () => {
@@ -291,6 +423,8 @@ describe('Claude Code hook', () => {
       'git log --oneline -- .agent-dev/approvals.jsonl',
       'git diff HEAD -- .agent-dev/approvals.jsonl 2>&1',
       'ls -la .agent-dev/approvals.jsonl && node scripts/solo-check.mjs validate',
+      'solo validate --json; cat .agent-dev/approvals.jsonl',
+      'node bin/solo.mjs hash .features/F-001/planned.md && tail -2 .agent-dev/approvals.jsonl',
     ];
     for (const c of reads) assert.equal(bash(c).status, 0, c);
     const writes = [
@@ -322,6 +456,7 @@ describe('Claude Code hook', () => {
       'cat .agent-dev/approvals.jsonl &> .agent-dev/approval-uses.jsonl',
       'echo x >| .agent-dev/APPROVALS.JSONL',
       "cat '.agent-dev/approvals.jsonl",
+      'cat .agent-dev/approvals.jsonl; solo approve --kind decision --target x',
     ];
     for (const c of writes) {
       const r = bash(c);
@@ -395,6 +530,8 @@ describe('scripts/sync.mjs --check', () => {
     ['unknown skill name', (r) => edit(r, 'skills/build/SKILL.md', (t) => `${t}\nInvoke \`nonexistent-skill\` now.\n`), /nonexistent-skill/],
     ['playbook names a missing template', (r) => edit(r, 'playbook/contract.md', (t) => `${t}\nUse \`templates/nothere.yaml\`.\n`), /names missing file templates\/nothere.yaml/],
     ['broken link in a reference file', (r) => edit(r, 'playbook/contract.md', (t) => `${t}\nSee [x](nothere.md).\n`), /references\/contract.md: broken link nothere.md/],
+    ['version mismatch', (r) => edit(r, 'package.json', (t) => t.replace(/"version": "[^"]+"/, '"version": "9.9.9"')), /package.json: version 9.9.9 differs/],
+    ['package names a missing file', (r) => edit(r, 'package.json', (t) => t.replace('"bin/solo.mjs"', '"bin/missing.mjs"')), /package.json names missing file bin\/missing.mjs/],
     ['hand-edited copy', (r) => edit(r, 'skills/build/scripts/solo-check.mjs', (t) => `${t}\n// tamper\n`), /stale skills\/build\/scripts\/solo-check.mjs/],
   ];
   for (const [name, breakIt, expected] of cases) {
