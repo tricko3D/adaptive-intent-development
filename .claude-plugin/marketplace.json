@@ -1,0 +1,12 @@
+{
+  "name": "solofactory",
+  "description": "SoloFactory skill library.",
+  "owner": { "name": "tricko3D" },
+  "plugins": [
+    {
+      "name": "solo",
+      "source": "./",
+      "description": "Refine intent, build in verified slices, review independently and improve the harness from evidence."
+    }
+  ]
+}

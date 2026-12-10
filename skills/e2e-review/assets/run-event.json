@@ -1,0 +1,11 @@
+{
+  "timestamp": "2026-12-10T12:00:00.000Z",
+  "run_id": "R-20261210-1",
+  "event_type": "slice-status",
+  "slice_id": null,
+  "task_id": null,
+  "agent_role": null,
+  "detail": null,
+  "counters": {},
+  "evidence_refs": []
+}

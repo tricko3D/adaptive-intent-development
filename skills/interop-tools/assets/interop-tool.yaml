@@ -1,0 +1,16 @@
+permission_level: >
+  Describe the delegated authority, target environment, allowed effects and limits.
+developer_approval_required: true
+name: example-tool
+feature_refs: []
+requirement_refs: []
+description: >
+  What the operation does, when to use it and when not to, what it returns and
+  does not return, its limits, and how it fails.
+entrypoint: null
+parameters: {} # name -> type, meaning, allowed values, default
+preconditions: []
+side_effects: []
+proof_boundary: null
+bypassed_paths: []
+cleanup: null

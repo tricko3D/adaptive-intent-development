@@ -1,0 +1,16 @@
+# One entry per architectural constraint the project relies on. Prefer a mechanical check
+# (lint, dependency-check, type-system, test, hook, ci) whose error message names the supported
+# path; review and none are the fallback for judgment that cannot be checked mechanically.
+rules:
+  - id: null
+    constraint: null # what must hold, stated so a check can decide it
+    reason: null # the failure or need it prevents
+    declared_in: null # where agents and people read it
+    enforced_by: none # lint | dependency-check | type-system | test | hook | ci | review | none
+    check_command: null # required for an active mechanical rule
+    error_message: null # what the check tells the agent to do instead
+    bypass: null # known ways around the check
+    exceptions: [] # each: scope and approval_ref (an approval of kind exception for this rule id)
+    origin: null # friction event, review finding or decision that produced it
+    owner: null
+    status: proposed # proposed | active | retired

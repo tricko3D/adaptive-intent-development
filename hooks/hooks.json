@@ -1,0 +1,29 @@
+{
+  "description": "SoloFactory: protect developer approval records, require approval before gated interop tools run, block manifest edits that loosen tool authority, and validate SoloFactory records before Claude stops. Active only in projects that have .agent-dev/ or .features/.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/solo-hook.mjs\" pre-tool-use",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/solo-hook.mjs\" stop",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

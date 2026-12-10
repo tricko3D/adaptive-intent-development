@@ -1,0 +1,138 @@
+#!/usr/bin/env node
+// Skills are installed one folder at a time, so each carries its own copy of the
+// shared files. Edit playbook/, templates/ and runtime/, then run: node scripts/sync.mjs
+// `node scripts/sync.mjs --check` writes nothing and fails if anything is stale or broken.
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseYaml } from '../runtime/solo-lib.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const check = process.argv.includes('--check');
+
+// Every skill reads the contract, which pulls in the adaptive-harness policy.
+// Those two documents name the templates and scripts in `common`.
+const common = {
+  references: ['contract.md', 'adaptive-harness.md'],
+  assets: ['friction.csv', 'run-metrics.json', 'harness-mechanisms.yaml', 'task-execution-profile.yaml',
+    'approval-record.json', 'run-event.json', 'architecture-rules.yaml'],
+  scripts: ['solo-lib.mjs', 'solo-check.mjs'],
+};
+
+// userOnly: the skill must carry `disable-model-invocation: true`; every other skill must not.
+const skills = {
+  'refine': { userOnly: true, assets: ['planned-feature-spec.md', 'verified-feature-spec.md', 'feature-index.md', 'run-config.yaml'] },
+  'refine-verification': { userOnly: true, assets: ['verification-strategy.md', 'replay-manifest.yaml'] },
+  'build': { userOnly: true, references: ['rationalizations.md'], assets: ['run-config.yaml', 'replay-manifest.yaml'] },
+  'orchestrate': { assets: ['run-plan.yaml', 'run-config.yaml'] },
+  'code-review': { references: ['rationalizations.md'] },
+  'e2e-review': { assets: ['replay-manifest.yaml'] },
+  'maintain-feature-map': { assets: ['feature-index.md', 'verified-feature-spec.md'] },
+  'interop-tools': { assets: ['interop-tool.yaml'] },
+  'improve-harness': { userOnly: true },
+  'audit-harness': { userOnly: true },
+};
+
+// Backticked hyphenated words in SKILL.md that are not skill names.
+const notSkills = new Set(['solo-check', 'long-running', 'timed-out', 'in-progress', 'disable-model-invocation', 'interop-invocation',
+  'interop-permission', 'run-config', 'architecture-rules', 'measured-value', 'review-candidate', 'retired-mechanism']);
+
+const sources = { references: 'playbook', assets: 'templates', scripts: 'runtime' };
+const errors = [];
+
+// Repo-root paths become paths relative to the skill's references/ folder.
+const localize = (text) =>
+  text.replace(/\bplaybook\//g, '').replace(/\btemplates\//g, '../assets/').replace(/\bruntime\//g, '../scripts/');
+
+const linkTargets = (text) => [...text.matchAll(/\]\(([^)\s]+)\)/g)]
+  .map((m) => m[1])
+  .filter((t) => !/^[a-z][a-z0-9+.-]*:/i.test(t) && !t.startsWith('#'))
+  .map((t) => decodeURI(t.split('#')[0]));
+
+const checkLinks = (text, fromDir, label) => {
+  for (const t of linkTargets(text)) if (!existsSync(join(fromDir, t))) errors.push(`${label}: broken link ${t}`);
+};
+
+// Templates must parse, so agents start from valid records.
+for (const f of readdirSync(join(root, 'templates'))) {
+  const text = readFileSync(join(root, 'templates', f), 'utf8');
+  try {
+    if (f.endsWith('.json')) JSON.parse(text);
+    else if (f.endsWith('.yaml')) parseYaml(text, `templates/${f}`);
+    else if (f.endsWith('.csv') && text.trim().split('\n').length !== 1) throw new Error('a CSV template holds only its header line');
+  } catch (e) { errors.push(`templates/${f}: ${e.message}`); }
+}
+
+// Paths that playbook documents name must exist in the repository.
+for (const f of readdirSync(join(root, 'playbook'))) {
+  const text = readFileSync(join(root, 'playbook', f), 'utf8');
+  for (const [, p] of text.matchAll(/`((?:playbook|templates|runtime)\/[^`\s]+)`/g)) {
+    if (!existsSync(join(root, p))) errors.push(`playbook/${f}: names missing file ${p}`);
+  }
+  checkLinks(text, join(root, 'playbook'), `playbook/${f}`);
+}
+
+const found = readdirSync(join(root, 'skills'), { withFileTypes: true })
+  .filter((e) => e.isDirectory())
+  .map((e) => e.name);
+for (const name of found) if (!skills[name]) errors.push(`skills/${name} is not listed in scripts/sync.mjs`);
+
+for (const [name, extra] of Object.entries(skills)) {
+  const dir = join(root, 'skills', name);
+
+  for (const [kind, source] of Object.entries(sources)) {
+    const files = [...new Set([...(common[kind] ?? []), ...(extra[kind] ?? [])])];
+    const out = join(dir, kind);
+    if (!check) {
+      rmSync(out, { recursive: true, force: true });
+      mkdirSync(out, { recursive: true });
+    } else if (existsSync(out)) {
+      for (const f of readdirSync(out)) if (!files.includes(f)) errors.push(`unexpected skills/${name}/${kind}/${f}`);
+    }
+    for (const file of files) {
+      let text = readFileSync(join(root, source, file), 'utf8');
+      if (kind === 'references') text = localize(text);
+      const target = join(out, file);
+      if (!check) writeFileSync(target, text);
+      else if (!existsSync(target) || readFileSync(target, 'utf8') !== text) errors.push(`stale skills/${name}/${kind}/${file}`);
+      if (kind === 'references') {
+        checkLinks(text, out, `skills/${name}/references/${file}`);
+        for (const [, p] of text.matchAll(/`(\.\.\/(?:assets|scripts)\/[^`\s]+)`/g)) {
+          if (!existsSync(join(out, p))) errors.push(`skills/${name}/references/${file}: names missing file ${p}`);
+        }
+      }
+    }
+  }
+
+  const body = readFileSync(join(dir, 'SKILL.md'), 'utf8').replace(/\r\n?/g, '\n');
+  const fm = body.match(/^---\n([\s\S]*?)\n---\n/);
+  let meta = null;
+  if (!fm) errors.push(`skills/${name}: SKILL.md must start with a --- frontmatter block`);
+  else {
+    try { meta = parseYaml(fm[1], `skills/${name}/SKILL.md frontmatter`); } catch (e) { errors.push(e.message); }
+  }
+  if (meta) {
+    if (meta.name !== name) errors.push(`skills/${name}: frontmatter name must match the folder`);
+    if (typeof meta.description !== 'string' || !meta.description.trim()) errors.push(`skills/${name}: missing description`);
+    const flag = meta['disable-model-invocation'] === true;
+    if (extra.userOnly && !flag) errors.push(`skills/${name}: must set disable-model-invocation: true (user-invoked only)`);
+    if (!extra.userOnly && flag) errors.push(`skills/${name}: sets disable-model-invocation but is listed as model-invocable`);
+  }
+  if (/\b(playbook|templates|runtime)\//.test(body)) errors.push(`skills/${name}: SKILL.md points outside its own folder`);
+  checkLinks(body, dir, `skills/${name}`);
+  for (const [, p] of body.matchAll(/`((?:references|assets|scripts)\/[^`\s]+)`/g)) {
+    if (!existsSync(join(dir, p))) errors.push(`skills/${name}: names missing file ${p}`);
+  }
+  for (const [, cmd] of body.matchAll(/`\/([a-z][a-z0-9-]*)[^`]*`/g)) {
+    if (!skills[cmd]) errors.push(`skills/${name}: names unknown skill /${cmd}`);
+  }
+  for (const [, word] of body.matchAll(/`([a-z][a-z0-9]*(?:-[a-z0-9]+)+)`/g)) {
+    if (!skills[word] && !notSkills.has(word)) errors.push(`skills/${name}: \`${word}\` is not a skill in this library (add it to notSkills in scripts/sync.mjs if it is not meant to be one)`);
+  }
+}
+
+if (errors.length) {
+  console.error(errors.join('\n'));
+  process.exit(1);
+}
+console.log(`${Object.keys(skills).length} skills ${check ? 'checked' : 'synced'}`);

@@ -1,0 +1,15 @@
+# One entry per material harness mechanism, not per line of code.
+mechanisms:
+  - id: null
+    location: null
+    classification: null # invariant | adaptive | measured-value | external-fact-or-capability
+    purpose: null
+    original_failure: null
+    tuned_for_model: null
+    introduced_revision: null
+    current_model: null
+    measurement_refs: []
+    owner: null
+    status: unmeasured # unmeasured | measured-benefit | review-candidate | retired
+    permission_or_acceptance_dependency: null
+    next_review_trigger: null

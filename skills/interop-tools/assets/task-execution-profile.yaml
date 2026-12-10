@@ -1,0 +1,36 @@
+# One record per material task. Fill from refinement; render as natural-language instructions at dispatch.
+task_id: null
+requirement_refs: []
+parent_task_ref: null
+outcome: null
+definition_of_done: []
+effort:
+  requirement: null # low | medium | high | exceptional
+  rationale: null
+  model_id: null
+  native_setting: null # actual supported setting, or null if unavailable
+  mapping_evidence_ref: null
+expected_active_wall_clock_minutes:
+  minimum: null
+  maximum: null
+  basis: null # comparable run evidence or provisional rationale; unknown if unestimable
+execution_intent: null # focused | long-running; explicitly state intent in task prompt
+# Duration communicates work scale, not a deadline/minimum. Dispatch must prohibit rushing,
+# skipping proof, padding runtime and scope expansion. Stop at verified completion or a real stop condition.
+soft_elapsed_target_minutes: null
+hard_limits:
+  elapsed_minutes: null
+  cost: null
+  attempts: null
+  approval_ref: null
+  # Null means no task-specific ceiling specified; inherit applicable approved run/project limits.
+authority_ref: null
+review_policy_ref: null
+evidence_refs: []
+actual:
+  started_at: null
+  finished_at: null
+  active_wall_clock_seconds: null
+  waiting_seconds: null
+  status: planned
+  handoff_ref: null

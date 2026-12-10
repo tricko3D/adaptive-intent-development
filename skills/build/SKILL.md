@@ -1,0 +1,22 @@
+---
+name: build
+description: "Execute approved work in autonomous or developer-selected slices with tests, review, interop and verification."
+disable-model-invocation: true
+argument-hint: "[slice <id-or-description>]"
+---
+
+# /build [slice <id-or-description>]
+
+Load the [shared contract](references/contract.md) and [rationalizations](references/rationalizations.md). Require approved PFS, verification strategy, authority and applicable run limits. Run [`solo-check`](scripts/solo-check.mjs) `validate` first: a record marked approved without a matching developer approval, or changed since approval, is not approved. If absent, identify the missing decision; do not silently infer approval. Activate the `orchestrate` responsibility only now, after build is requested. It may run within the lead's context for simple work, or use distinct workers when complexity, independent context, parallelism or permission isolation warrants it. Load task profiles and make execution expectations explicit before work starts. `/build` covers approved scope; `/build slice` covers only requested scope. Reuse an existing plan when valid.
+
+The skills named below (`orchestrate`, `interop-tools`, `code-review`, `e2e-review`, `maintain-feature-map`) are the ones from this library. Use them, not a host built-in or another library's skill with the same name.
+
+Implement vertically in small increments. Read the actual repository commands. For new behaviour or bugs, write a behaviour-level failing check first where practical, confirm the expected failure, make the smallest correct change, and run it green. If test-first is unsuitable, record reason and alternative evidence; never waive required tests on your own. Keep independent expected values. Run relevant lint/type/build/test checks early, full required checks at integration, including the `check_command` of every active rule in `.agent-dev/architecture-rules.yaml`. Do not silently lower thresholds, delete assertions, hide errors, add unrelated changes or modify approved intent to fit code. Separate authorized refactoring when it increases reviewability.
+
+Invoke `interop-tools` for each slice: implement, register and prove new composable tools when they materially simplify verification or agent interaction. Use existing tools if sufficient; record why no new tool is useful when relevant. Treat the interop interface as a maintained feature-map dependency.
+
+Apply the approved review policy. Invoke fresh-context doubt review for material decisions that warrant or require it. Invoke `code-review` and `e2e-review` on integrated changes when their required checks, independent review requirements or risk triggers apply. Routine changes may use a direct review/check path or a combined review role where independence is not required; record the chosen path and rationale. Required runtime proof, acceptance checks and permission gates remain mandatory regardless of review routing. Repair verified defects within persistent budgets. Reviewers cannot change product code directly; the coordinator assigns repairs. Rerun affected checks and runtime sessions after edits. Use `maintain-feature-map` to reconcile VFS against live evidence; preserve failed attempts and unverified claims. Run `solo-check stale` on the integrated revision and send any stale claim back through `maintain-feature-map`. Run final integration checks against the exact PR revision.
+
+Starting shapes for the records you write: [`run-config.yaml`](assets/run-config.yaml), [`replay-manifest.yaml`](assets/replay-manifest.yaml), [`run-metrics.json`](assets/run-metrics.json), [`run-event.json`](assets/run-event.json), [`friction.csv`](assets/friction.csv).
+
+Prepare a PR-ready summary and replay manifest with linked PFS/VFS, tests, review findings/dispositions, regression reproductions, recordings and known gaps. Open or update a PR only when authorized; never imply human acceptance or merge. Escalate scope-changing decisions or exhausted limits. Save run status, metrics and friction records. For long-running tasks keep working toward the explicit definition of done, rather than treating an early plausible implementation as completion. Record elapsed time, progress and remaining uncertainties through the host's supported mechanism; do not prolong verified work merely to meet an estimate. Preserve resumable state and report capped, timed-out or blocked work accurately. No completion claim if any mandatory gate is blocked or failed, or while `solo-check validate` reports errors.

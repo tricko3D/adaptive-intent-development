@@ -1,0 +1,132 @@
+#!/usr/bin/env node
+// Claude Code hook for SoloFactory projects (a project with .agent-dev/ or .features/).
+//   pre-tool-use: blocks agent writes to approval records, blocks running `solo-check approve`,
+//                 requires a developer approval before a Bash command runs an interop tool whose
+//                 manifest sets developer_approval_required: true, and blocks manifest edits that
+//                 loosen a tool's authority without an interop-permission approval.
+//   stop:         runs `solo-check validate` and asks Claude to continue if records are invalid.
+// Blocking uses exit code 2 with the reason on stderr. A guard, not a sandbox: a determined
+// process with unrestricted shell access can still write files the hook never sees.
+import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  APPROVALS_FILE, APPROVAL_USES_FILE, STATE_DIR, findApproval, isAidProject, loadApprovalUses,
+  loadApprovals, parseYaml, validateProject,
+} from './solo-lib.mjs';
+
+const block = (msg) => { process.stderr.write(`SoloFactory: ${msg}\n`); process.exit(2); };
+const allow = () => process.exit(0);
+
+function readStdin() {
+  try { return JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch { return {}; }
+}
+
+const input = readStdin();
+const mode = process.argv[2];
+const root = resolve(process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd());
+if (!isAidProject(root)) allow();
+
+const relPath = (p) => {
+  const abs = isAbsolute(p) ? p : resolve(input.cwd || root, p);
+  const rel = relative(root, abs);
+  return rel.startsWith('..') || isAbsolute(rel) ? null : rel.split(sep).join('/');
+};
+const PROTECTED = [APPROVALS_FILE, APPROVAL_USES_FILE];
+const isProtected = (rel) => rel !== null && PROTECTED.some((p) => rel.toLowerCase() === p.toLowerCase());
+const AUTHORITY_FIELDS = ['developer_approval_required', 'permission_level', 'entrypoint', 'side_effects'];
+
+function manifests() {
+  const dir = join(root, STATE_DIR, 'interop');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).map((f) => {
+    const name = f.replace(/\.ya?ml$/, '');
+    try { return { name, doc: parseYaml(readFileSync(join(dir, f), 'utf8'), f) }; } catch { return { name, doc: null }; }
+  });
+}
+
+function resultingContent(tool, ti, current) {
+  if (tool === 'Write') return ti.content ?? '';
+  const apply = (text, e) => {
+    if (typeof e.old_string !== 'string' || !text.includes(e.old_string)) return null;
+    return e.replace_all ? text.split(e.old_string).join(e.new_string ?? '') : text.replace(e.old_string, () => e.new_string ?? '');
+  };
+  if (tool === 'Edit') return current === null ? null : apply(current, ti);
+  if (tool === 'MultiEdit') {
+    let text = current;
+    for (const e of ti.edits ?? []) { if (text === null) return null; text = apply(text, e); }
+    return text;
+  }
+  return null;
+}
+
+function checkManifestEdit(tool, ti, rel) {
+  const abs = join(root, rel);
+  const current = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
+  const next = resultingContent(tool, ti, current);
+  const name = rel.split('/').pop().replace(/\.ya?ml$/, '');
+  if (next === null) return; // the edit will fail on its own; nothing to judge
+  let after;
+  try { after = parseYaml(next, rel); } catch (e) { block(`interop manifest ${rel} would not parse (${e.message}); authority files must stay valid.`); }
+  let before = null;
+  try { before = current === null ? null : parseYaml(current, rel); } catch { before = null; }
+  if (after?.developer_approval_required === true) return; // gated: never a loosening
+  const changed = before === null || AUTHORITY_FIELDS.some((k) => JSON.stringify(before?.[k] ?? null) !== JSON.stringify(after?.[k] ?? null));
+  if (!changed) return;
+  const { approvals } = loadApprovals(root);
+  if (findApproval(approvals, { kind: 'interop-permission', target: name })) return;
+  block(`${rel} would let "${name}" run without per-invocation approval, or change its authority (${AUTHORITY_FIELDS.join(', ')}). `
+    + `Ask the developer to record an approval in their own terminal: solo-check approve --kind interop-permission --target ${name} --scope "<what changes>"`);
+}
+
+function checkBash(command) {
+  const lowered = command.toLowerCase();
+  if (PROTECTED.some((p) => lowered.includes(p.split('/').pop()))) block(`commands that touch ${PROTECTED.join(' or ')} are reserved for the developer.`);
+  if (/solo-check(\.mjs)?["']?\s+approve\b/.test(command)) block('only the developer records approvals. Ask them to run "solo-check approve" in their own terminal.');
+  const { approvals } = loadApprovals(root);
+  const { uses } = loadApprovalUses(root);
+  for (const { name, doc } of manifests()) {
+    const entry = typeof doc?.entrypoint === 'string' ? doc.entrypoint.trim() : '';
+    if (!entry) continue;
+    const re = new RegExp(`(^|[\\s;&|(\`'"/])${entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[\\s;&|)\`'"])`);
+    if (!re.test(command)) continue;
+    if (doc?.developer_approval_required === false) continue;
+    // true, missing or malformed flags all require approval (fail closed)
+    const a = findApproval(approvals, { kind: 'interop-invocation', target: name, uses });
+    if (!a) {
+      block(`interop tool "${name}" requires developer approval for each invocation. Ask the developer to run in their own terminal: `
+        + `solo-check approve --kind interop-invocation --target ${name} --scope "<this invocation>"`);
+    }
+    appendFileSync(join(root, APPROVAL_USES_FILE), JSON.stringify({ approval_id: a.id, target: name, timestamp: new Date().toISOString(), command: command.slice(0, 500) }) + '\n');
+  }
+}
+
+function preToolUse() {
+  const tool = input.tool_name;
+  const ti = input.tool_input ?? {};
+  try {
+    if (tool === 'Bash') return checkBash(String(ti.command ?? ''));
+    const p = ti.file_path ?? ti.notebook_path;
+    if (typeof p !== 'string') return;
+    const rel = relPath(p);
+    if (rel === null) return;
+    if (isProtected(rel)) block(`${rel} holds developer approvals; agents cannot write it. Ask the developer to run "solo-check approve".`);
+    if (/^\.agent-dev\/interop\/[^/]+\.ya?ml$/i.test(rel) && ['Write', 'Edit', 'MultiEdit'].includes(tool)) checkManifestEdit(tool, ti, rel);
+  } catch (e) {
+    // Fail closed for anything that touches the state folder; stay out of the way otherwise.
+    const touchesState = JSON.stringify(ti).includes(STATE_DIR);
+    if (touchesState) block(`hook error while checking a change to ${STATE_DIR}: ${e.message}`);
+    process.stderr.write(`SoloFactory hook warning: ${e.message}\n`);
+  }
+}
+
+function stop() {
+  if (input.stop_hook_active) allow();
+  const { errors } = validateProject(root);
+  if (!errors.length) allow();
+  const shown = errors.slice(0, 15).map((i) => `- ${i.file}${i.line ? `:${i.line}` : ''}: ${i.message}`).join('\n');
+  block(`SoloFactory records failed validation (${errors.length} error(s)). Fix them, or report them to the developer as blocked; do not report this work as complete or verified while they stand.\n${shown}`);
+}
+
+if (mode === 'pre-tool-use') preToolUse();
+else if (mode === 'stop') stop();
+allow();

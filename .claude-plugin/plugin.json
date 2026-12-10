@@ -1,0 +1,10 @@
+{
+  "name": "solo",
+  "version": "0.4.0",
+  "description": "SoloFactory: a software factory of agent skills built on human intent, autonomous execution, evidence-based verification and evolving harnesses.",
+  "author": { "name": "tricko3D", "url": "https://github.com/tricko3D" },
+  "homepage": "https://github.com/tricko3D/solofactory",
+  "repository": "https://github.com/tricko3D/solofactory",
+  "license": "MIT",
+  "keywords": ["skills", "software-factory", "spec-driven-development", "verification", "agentic-development"]
+}
