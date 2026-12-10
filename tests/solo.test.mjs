@@ -277,6 +277,59 @@ describe('Claude Code hook', () => {
     assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command: 'node scripts/solo-check.mjs validate' } }).status, 0);
   });
 
+  test('agents may read approval records but not change them through Bash', () => {
+    const root = baseline();
+    const bash = (command) => hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command } });
+    const reads = [
+      // issue #1: the read-only inspection that was rejected
+      'cat docs/vision.md .features/index.md .features/F-001/planned.md .features/F-001/verified.md .agent-dev/approvals.jsonl; git log --oneline | head',
+      'cat .agent-dev/approvals.jsonl',
+      'head -n 5 .agent-dev/approval-uses.jsonl 2>/dev/null',
+      'tail -1 ".agent-dev/approvals.jsonl"',
+      "grep -c 'interop' .agent-dev/approvals.jsonl && wc -l .agent-dev/approval-uses.jsonl",
+      'jq -r .id < .agent-dev/approvals.jsonl | sort | uniq -c',
+      'git log --oneline -- .agent-dev/approvals.jsonl',
+      'git diff HEAD -- .agent-dev/approvals.jsonl 2>&1',
+      'ls -la .agent-dev/approvals.jsonl && node scripts/solo-check.mjs validate',
+    ];
+    for (const c of reads) assert.equal(bash(c).status, 0, c);
+    const writes = [
+      'echo {} >> .agent-dev/approvals.jsonl',
+      'cat x > .agent-dev/approvals.jsonl',
+      'cat .agent-dev/approvals.jsonl > /tmp/a; cp /tmp/a .agent-dev/approvals.jsonl',
+      'cat .agent-dev/approvals.jsonl | tee .agent-dev/approval-uses.jsonl',
+      'rm .agent-dev/approvals.jsonl',
+      'mv x .agent-dev/approvals.jsonl',
+      'cp x .agent-dev/approval-uses.jsonl',
+      'touch .agent-dev/approvals.jsonl',
+      'truncate -s 0 .agent-dev/approvals.jsonl',
+      "sed -i '' 1d .agent-dev/approvals.jsonl",
+      'cat .agent-dev/approvals.jsonl; rm -f other',
+      'cat .agent-dev/approvals.jsonl && $(echo rm) .agent-dev/approvals.jsonl',
+      'cat .agent-dev/approvals.jsonl `rm x`',
+      'cat "$(rm .agent-dev/approvals.jsonl)"',
+      'cat .agent-dev/approvals.jsonl; (rm x)',
+      'F=.agent-dev/approvals.jsonl; : > $F',
+      'cat <<EOF > .agent-dev/approvals.jsonl\n{}\nEOF',
+      'sort -o .agent-dev/approvals.jsonl .agent-dev/approvals.jsonl',
+      'uniq .agent-dev/approvals.jsonl .agent-dev/approval-uses.jsonl',
+      'git checkout -- .agent-dev/approvals.jsonl',
+      'git log --output=.agent-dev/approvals.jsonl',
+      'rg --pre ./x approvals .agent-dev/approvals.jsonl',
+      'find .agent-dev -name approvals.jsonl -delete',
+      'node -e "1" .agent-dev/approvals.jsonl',
+      'node scripts/solo-check.mjs approve --kind pfs --target F-001 # approvals.jsonl',
+      'cat .agent-dev/approvals.jsonl &> .agent-dev/approval-uses.jsonl',
+      'echo x >| .agent-dev/APPROVALS.JSONL',
+      "cat '.agent-dev/approvals.jsonl",
+    ];
+    for (const c of writes) {
+      const r = bash(c);
+      assert.equal(r.status, 2, c);
+      assert.match(r.stderr, /reserved for the developer|only the developer records approvals/, c);
+    }
+  });
+
   test('gated interop tools need one unused approval per invocation', () => {
     const root = baseline();
     const run = (command) => hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command } });

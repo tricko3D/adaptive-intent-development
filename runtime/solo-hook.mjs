@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Claude Code hook for SoloFactory projects (a project with .agent-dev/ or .features/).
-//   pre-tool-use: blocks agent writes to approval records, blocks running `solo-check approve`,
+//   pre-tool-use: blocks agent writes to approval records (Bash commands that name them pass only
+//                 when every part is an allowlisted read with no file output), blocks running `solo-check approve`,
 //                 requires a developer approval before a Bash command runs an interop tool whose
 //                 manifest sets developer_approval_required: true, and blocks manifest edits that
 //                 loosen a tool's authority without an interop-permission approval.
@@ -78,9 +79,97 @@ function checkManifestEdit(tool, ti, rel) {
     + `Ask the developer to record an approval in their own terminal: solo-check approve --kind interop-permission --target ${name} --scope "<what changes>"`);
 }
 
+// Splits a shell command into simple commands (on unquoted ; & | and newlines), each with its
+// unquoted-and-dequoted words and output redirections. Returns null for anything it does not
+// model (substitutions, subshells, groups, heredocs, unbalanced quotes): callers fail closed.
+function parseShell(command) {
+  const segments = [];
+  let words = [], redirects = [], word = '', inWord = false, quote = null;
+  const endWord = () => { if (inWord) words.push(word); word = ''; inWord = false; };
+  const endSegment = () => { endWord(); if (words.length || redirects.length) segments.push({ words, redirects }); words = []; redirects = []; };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote === "'") { if (c === "'") quote = null; else word += c; continue; }
+    if (quote === '"') {
+      if (c === '"') quote = null;
+      else if (c === '`' || (c === '$' && command[i + 1] === '(')) return null;
+      else if (c === '\\' && i + 1 < command.length) word += command[++i];
+      else word += c;
+      continue;
+    }
+    if (c === "'" || c === '"') { quote = c; inWord = true; continue; }
+    if (c === '\\') { if (i + 1 < command.length) { word += command[++i]; inWord = true; } continue; }
+    if (c === '`' || c === '(' || c === ')' || c === '{' || c === '}') return null;
+    if (c === '$' && command[i + 1] === '(') return null;
+    if (c === ' ' || c === '\t') { endWord(); continue; }
+    if (c === ';' || c === '\n' || c === '|' || c === '&') {
+      if (c === '&' && command[i + 1] === '>') return null; // &> file
+      endSegment();
+      if ((c === '|' || c === '&') && command[i + 1] === c) i++;
+      continue;
+    }
+    if (c === '<') {
+      if (command[i + 1] === '<' || command[i + 1] === '(') return null; // heredoc, process substitution
+      endWord(); continue; // input redirection only reads
+    }
+    if (c === '>') {
+      if (command[i + 1] === '(') return null;
+      // a bare fd number before > belongs to the redirection, not to the words
+      if (inWord && /^\d+$/.test(word)) { word = ''; inWord = false; } else endWord();
+      let j = i + 1;
+      if (command[j] === '>' || command[j] === '|') j++;
+      if (command[j] === '&') { j++; while (/\d/.test(command[j] ?? '')) j++; redirects.push('&'); i = j - 1; continue; }
+      while (command[j] === ' ' || command[j] === '\t') j++;
+      let k = j;
+      while (k < command.length && !/[\s;&|<>()]/.test(command[k])) k++;
+      const target = command.slice(j, k);
+      if (!target || /['"`$\\]/.test(target)) return null;
+      redirects.push(target);
+      i = k - 1;
+      continue;
+    }
+    word += c; inWord = true;
+  }
+  if (quote) return null;
+  endSegment();
+  return segments;
+}
+
+const READ_ONLY = new Set(['cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'cut', 'nl', 'ls', 'stat',
+  'cmp', 'diff', 'md5', 'md5sum', 'shasum', 'sha1sum', 'sha256sum', 'jq', 'tr', 'column', 'echo', 'printf', 'true', 'pwd', 'cd']);
+const READ_ONLY_GIT = new Set(['log', 'show', 'diff', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'cat-file']);
+const READ_ONLY_SOLO_CHECK = new Set(['validate', 'stale', 'metrics', 'hash']);
+const SAFE_REDIRECTS = new Set(['/dev/null', '&']);
+
+function readOnlySegment({ words, redirects }) {
+  if (redirects.some((r) => !SAFE_REDIRECTS.has(r))) return false;
+  if (!words.length) return true;
+  const [cmd, ...args] = words;
+  const name = cmd.split('/').pop();
+  if (READ_ONLY.has(name)) return true;
+  if (name === 'rg') return !args.some((a) => /^--pre\b/.test(a)); // --pre runs a command
+  if (name === 'sort') return !args.some((a) => /^--output|^-[a-zA-Z]*o/.test(a));
+  if (name === 'uniq') return args.filter((a) => !a.startsWith('-')).length <= 1;
+  // global options (-c, -C, --git-dir) are not modelled; --output writes, -O and --ext-diff run commands
+  if (name === 'git') return READ_ONLY_GIT.has(args[0]) && !args.some((a) => /^(--output|--open-files-in-pager|--ext-diff|-O)/.test(a));
+  const soloCheck = (a) => /(^|\/)solo-check(\.mjs)?$/.test(a ?? '');
+  if (name === 'node') return soloCheck(args[0]) && READ_ONLY_SOLO_CHECK.has(args[1]);
+  if (soloCheck(cmd)) return READ_ONLY_SOLO_CHECK.has(args[0]);
+  return false;
+}
+
+/** True when every part of the command only reads: an allowlisted command with no file output. */
+function isReadOnlyCommand(command) {
+  const segments = parseShell(command);
+  return segments !== null && segments.every(readOnlySegment);
+}
+
 function checkBash(command) {
   const lowered = command.toLowerCase();
-  if (PROTECTED.some((p) => lowered.includes(p.split('/').pop()))) block(`commands that touch ${PROTECTED.join(' or ')} are reserved for the developer.`);
+  if (PROTECTED.some((p) => lowered.includes(p.split('/').pop())) && !isReadOnlyCommand(command)) {
+    block(`commands that change ${PROTECTED.join(' or ')} are reserved for the developer. Reading them is allowed with plain `
+      + `read-only commands (cat, head, tail, grep, jq, wc, diff, git log/show/diff, solo-check validate) and no output redirection.`);
+  }
   if (/solo-check(\.mjs)?["']?\s+approve\b/.test(command)) block('only the developer records approvals. Ask them to run "solo-check approve" in their own terminal.');
   const { approvals } = loadApprovals(root);
   const { uses } = loadApprovalUses(root);

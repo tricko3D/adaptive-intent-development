@@ -70,7 +70,7 @@ node solo-check.mjs approve --kind pfs --target F-001   # developer only
 
 The Claude Code plugin also installs hooks (`hooks/hooks.json`), active only in projects that have `.agent-dev/` or `.features/`:
 
-- **PreToolUse** blocks agent writes to `.agent-dev/approvals.jsonl` and agent runs of `solo-check approve`, requires one unused developer approval each time a Bash command runs an interop tool whose manifest sets `developer_approval_required: true` (or a missing or malformed flag), and blocks manifest edits that loosen a tool's authority without an `interop-permission` approval.
+- **PreToolUse** blocks agent writes to `.agent-dev/approvals.jsonl` and `.agent-dev/approval-uses.jsonl` and agent runs of `solo-check approve`; a Bash command that names either file runs only if every part of it is an allowlisted read (`cat`, `head`, `tail`, `grep`, `jq`, `wc`, `diff`, `git log`/`show`/`diff`, `solo-check validate`, …) with no output redirection, substitution or subshell. It also requires one unused developer approval each time a Bash command runs an interop tool whose manifest sets `developer_approval_required: true` (or a missing or malformed flag), and blocks manifest edits that loosen a tool's authority without an `interop-permission` approval.
 - **Stop** runs `solo-check validate` and asks Claude to continue, once, while records are invalid.
 
 The hooks are a guard, not a sandbox: a process with unrestricted shell access can still change files by routes the hook does not recognise. Use Claude Code permission rules or a sandbox for hard isolation. Skills installed with `npx skills`, or used in another agent, get `solo-check` but not the hooks; there the approval gate is instruction-only.
