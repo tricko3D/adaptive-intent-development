@@ -1,5 +1,3 @@
-// Packs the repository with npm, installs the tarball into an isolated prefix and runs the
-// installed `solo` command, without Claude Code. Skipped when npm is not on PATH.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,8 +12,7 @@ const win = process.platform === 'win32';
 const work = mkdtempSync(join(tmpdir(), 'solo-pkg-'));
 after(() => rmSync(work, { recursive: true, force: true }));
 
-// An isolated npm: its own cache and global prefix, no user config, no network checks.
-const env = {
+const isolatedNpmEnv = {
   ...process.env,
   npm_config_cache: join(work, 'cache'),
   npm_config_prefix: join(work, 'prefix'),
@@ -24,7 +21,7 @@ const env = {
   npm_config_fund: 'false',
   npm_config_update_notifier: 'false',
 };
-const npm = (args, cwd = repo) => spawnSync(win ? 'npm.cmd' : 'npm', args, { cwd, env, encoding: 'utf8', shell: win });
+const npm = (args, cwd = repo) => spawnSync(win ? 'npm.cmd' : 'npm', args, { cwd, env: isolatedNpmEnv, encoding: 'utf8', shell: win });
 const hasNpm = npm(['--version']).status === 0;
 
 describe('npm package', { skip: !hasNpm && 'npm is not on PATH' }, () => {
@@ -44,7 +41,7 @@ describe('npm package', { skip: !hasNpm && 'npm is not on PATH' }, () => {
     assert.ok(tarball, 'needs the tarball from the previous test');
     const install = npm(['install', '--global', tarball], work);
     assert.equal(install.status, 0, install.stderr);
-    const prefix = env.npm_config_prefix;
+    const prefix = isolatedNpmEnv.npm_config_prefix;
     const bin = win ? join(prefix, 'solo.cmd') : join(prefix, 'bin', 'solo');
     assert.ok(existsSync(bin), `${bin} installed`);
     const solo = (cwd, ...args) => spawnSync(bin, args, { cwd, encoding: 'utf8', shell: win, env: { ...process.env, CLAUDE_PROJECT_DIR: '' } });

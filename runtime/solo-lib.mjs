@@ -10,12 +10,9 @@ export const STATE_DIR = '.agent-dev';
 export const APPROVALS_FILE = `${STATE_DIR}/approvals.jsonl`;
 export const APPROVAL_USES_FILE = `${STATE_DIR}/approval-uses.jsonl`;
 
-// SOLO_VERSION is the release (kept equal to package.json and the plugin manifest by
-// scripts/sync.mjs). FORMAT_VERSION is the project-record format this runtime reads and
-// writes; a project may declare its format in FORMAT_FILE as {"format": N}. No file means 1.
 export const SOLO_VERSION = '0.5.0';
 export const FORMAT_VERSION = 1;
-export const MIN_NODE_MAJOR = 26; // kept equal to package.json engines by scripts/sync.mjs
+export const MIN_NODE_MAJOR = 26;
 export const FORMAT_FILE = `${STATE_DIR}/solo.json`;
 
 export const APPROVAL_KINDS = ['pfs', 'strategy', 'run-config', 'interop-invocation', 'interop-permission', 'exception', 'decision'];
@@ -410,7 +407,6 @@ export function isAidProject(root) {
   return existsSync(join(root, STATE_DIR)) || existsSync(join(root, FEATURES_DIR));
 }
 
-/** The nearest directory at or above `start` that holds .agent-dev/ or .features/, or null. */
 export function findProjectRoot(start) {
   let dir = resolve(start);
   for (;;) {
@@ -421,7 +417,6 @@ export function findProjectRoot(start) {
   }
 }
 
-/** Null when this runtime can read the project's records; otherwise why it cannot. */
 export function formatProblem(root) {
   const file = join(root, FORMAT_FILE);
   if (!existsSync(file)) return null;

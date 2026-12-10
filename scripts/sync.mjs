@@ -53,7 +53,6 @@ const checkLinks = (text, fromDir, label) => {
   for (const t of linkTargets(text)) if (!existsSync(join(fromDir, t))) errors.push(`${label}: broken link ${t}`);
 };
 
-// One release number: the runtime, the npm package (the solo CLI) and the Claude Code plugin.
 for (const f of ['package.json', '.claude-plugin/plugin.json']) {
   const v = JSON.parse(readFileSync(join(root, f), 'utf8')).version;
   if (v !== SOLO_VERSION) errors.push(`${f}: version ${v} differs from SOLO_VERSION ${SOLO_VERSION} in runtime/solo-lib.mjs`);

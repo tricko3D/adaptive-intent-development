@@ -80,10 +80,7 @@ function checkManifestEdit(tool, ti, rel) {
     + `Ask the developer to record an approval in their own terminal: solo-check approve --kind interop-permission --target ${name} --scope "<what changes>"`);
 }
 
-// Splits a shell command into simple commands (on unquoted ; & | and newlines), each with its
-// unquoted-and-dequoted words and output redirections. Returns null for anything it does not
-// model (substitutions, subshells, groups, heredocs, unbalanced quotes): callers fail closed.
-function parseShell(command) {
+function splitSimpleCommandsOrNullIfUnmodelled(command) {
   const segments = [];
   let words = [], redirects = [], word = '', inWord = false, quote = null;
   const endWord = () => { if (inWord) words.push(word); word = ''; inWord = false; };
@@ -104,19 +101,21 @@ function parseShell(command) {
     if (c === '$' && command[i + 1] === '(') return null;
     if (c === ' ' || c === '\t') { endWord(); continue; }
     if (c === ';' || c === '\n' || c === '|' || c === '&') {
-      if (c === '&' && command[i + 1] === '>') return null; // &> file
+      const redirectsBothStreams = c === '&' && command[i + 1] === '>';
+      if (redirectsBothStreams) return null;
       endSegment();
       if ((c === '|' || c === '&') && command[i + 1] === c) i++;
       continue;
     }
     if (c === '<') {
-      if (command[i + 1] === '<' || command[i + 1] === '(') return null; // heredoc, process substitution
-      endWord(); continue; // input redirection only reads
+      const heredocOrProcessSubstitution = command[i + 1] === '<' || command[i + 1] === '(';
+      if (heredocOrProcessSubstitution) return null;
+      endWord(); continue;
     }
     if (c === '>') {
       if (command[i + 1] === '(') return null;
-      // a bare fd number before > belongs to the redirection, not to the words
-      if (inWord && /^\d+$/.test(word)) { word = ''; inWord = false; } else endWord();
+      const wordIsFileDescriptor = inWord && /^\d+$/.test(word);
+      if (wordIsFileDescriptor) { word = ''; inWord = false; } else endWord();
       let j = i + 1;
       if (command[j] === '>' || command[j] === '|') j++;
       if (command[j] === '&') { j++; while (/\d/.test(command[j] ?? '')) j++; redirects.push('&'); i = j - 1; continue; }
@@ -141,10 +140,10 @@ const READ_ONLY = new Set(['cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep'
 const READ_ONLY_GIT = new Set(['log', 'show', 'diff', 'status', 'blame', 'ls-files', 'grep', 'rev-parse', 'cat-file']);
 const READ_ONLY_SOLO_CHECK = new Set(['validate', 'stale', 'metrics', 'hash']);
 const SAFE_REDIRECTS = new Set(['/dev/null', '&']);
-// The SoloFactory CLI under any of its names: solo-check(.mjs) in a skill or the plugin, solo / solo.mjs
-// installed from package.json, or the package name as npx runs it.
+const RG_OPTION_THAT_RUNS_COMMANDS = /^--pre\b/;
+const SORT_OPTION_THAT_WRITES = /^--output|^-[a-zA-Z]*o/;
+const GIT_OPTION_THAT_WRITES_OR_RUNS_COMMANDS = /^(--output|--open-files-in-pager|--ext-diff|-O)/;
 const SOLO_PROGRAM = /(^|[\\/])(solo|solo-check|solofactory)(\.mjs|\.cmd)?$/;
-// Any of those names followed, within the same simple command, by the word "approve".
 const APPROVE_COMMAND = /(^|[\s;&|(`'"\\/=])(solo|solo-check|solofactory)(\.mjs|\.cmd)?\b[^;&|\n]*?(^|[\s'"])approve(?=$|[\s;&|)'"`])/;
 
 function readOnlySegment({ words, redirects }) {
@@ -153,20 +152,19 @@ function readOnlySegment({ words, redirects }) {
   const [cmd, ...args] = words;
   const name = cmd.split('/').pop();
   if (READ_ONLY.has(name)) return true;
-  if (name === 'rg') return !args.some((a) => /^--pre\b/.test(a)); // --pre runs a command
-  if (name === 'sort') return !args.some((a) => /^--output|^-[a-zA-Z]*o/.test(a));
+  if (name === 'rg') return !args.some((a) => RG_OPTION_THAT_RUNS_COMMANDS.test(a));
+  if (name === 'sort') return !args.some((a) => SORT_OPTION_THAT_WRITES.test(a));
   if (name === 'uniq') return args.filter((a) => !a.startsWith('-')).length <= 1;
-  // global options (-c, -C, --git-dir) are not modelled; --output writes, -O and --ext-diff run commands
-  if (name === 'git') return READ_ONLY_GIT.has(args[0]) && !args.some((a) => /^(--output|--open-files-in-pager|--ext-diff|-O)/.test(a));
+  const gitSubcommandFirst = READ_ONLY_GIT.has(args[0]);
+  if (name === 'git') return gitSubcommandFirst && !args.some((a) => GIT_OPTION_THAT_WRITES_OR_RUNS_COMMANDS.test(a));
   const soloCheck = (a) => SOLO_PROGRAM.test(a ?? '');
   if (name === 'node') return soloCheck(args[0]) && READ_ONLY_SOLO_CHECK.has(args[1]);
   if (soloCheck(cmd)) return READ_ONLY_SOLO_CHECK.has(args[0]);
   return false;
 }
 
-/** True when every part of the command only reads: an allowlisted command with no file output. */
 function isReadOnlyCommand(command) {
-  const segments = parseShell(command);
+  const segments = splitSimpleCommandsOrNullIfUnmodelled(command);
   return segments !== null && segments.every(readOnlySegment);
 }
 

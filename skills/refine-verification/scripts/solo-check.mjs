@@ -12,8 +12,6 @@ import {
   MIN_NODE_MAJOR, findProjectRoot, findTable, formatProblem, globToRegExp, isAidProject, newApprovalId, validateProject,
 } from './solo-lib.mjs';
 
-// Exit codes: 0 success, 1 the check found problems, 2 invalid arguments,
-// 3 no usable context (Node too old, no SoloFactory project, incompatible record format, missing file or repository).
 export const EXIT = { OK: 0, FINDINGS: 1, USAGE: 2, CONTEXT: 3 };
 
 let PROG = 'solo-check';
@@ -120,7 +118,6 @@ function checkArgs(name, opts) {
   if (extra.length > spec.positionals) die(`${name}: unexpected argument ${extra[spec.positionals]}`);
 }
 
-/** The project to act on: --root as given, or the nearest SoloFactory project at or above the working directory. */
 function projectRoot(opts) {
   let root;
   if (opts.root !== undefined) {
