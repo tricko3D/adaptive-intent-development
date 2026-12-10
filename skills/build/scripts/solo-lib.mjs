@@ -10,7 +10,7 @@ export const STATE_DIR = '.agent-dev';
 export const APPROVALS_FILE = `${STATE_DIR}/approvals.jsonl`;
 export const APPROVAL_USES_FILE = `${STATE_DIR}/approval-uses.jsonl`;
 
-export const SOLO_VERSION = '0.6.0';
+export const SOLO_VERSION = '0.7.0';
 export const FORMAT_VERSION = 1;
 export const MIN_NODE_MAJOR = 26;
 export const FORMAT_FILE = `${STATE_DIR}/solo.json`;

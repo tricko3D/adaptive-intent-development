@@ -26,6 +26,7 @@ const skills = {
   'build': { userOnly: true, references: ['rationalizations.md'], assets: ['run-config.yaml', 'replay-manifest.yaml'] },
   'orchestrate': { assets: ['run-plan.yaml', 'run-config.yaml'] },
   'code-review': { references: ['rationalizations.md'] },
+  'tdd': { references: ['rationalizations.md'] },
   'e2e-review': { assets: ['replay-manifest.yaml'] },
   'maintain-feature-map': { assets: ['feature-index.md', 'verified-feature-spec.md'] },
   'interop-tools': { assets: ['interop-tool.yaml'] },
@@ -37,7 +38,7 @@ const skills = {
 const notSkills = new Set(['solo-check', 'approval-status', 'long-running', 'timed-out', 'in-progress', 'disable-model-invocation', 'interop-invocation',
   'interop-permission', 'run-config', 'architecture-rules', 'measured-value', 'review-candidate', 'retired-mechanism']);
 
-const sources = { references: 'playbook', assets: 'templates', scripts: 'runtime' };
+const sources = { assets: 'templates', scripts: 'runtime', references: 'playbook' };
 const errors = [];
 
 // Repo-root paths become paths relative to the skill's references/ folder.

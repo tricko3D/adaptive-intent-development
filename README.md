@@ -33,7 +33,7 @@ Needs Node 26 or later. Installed from GitHub; the package is not on the npm reg
 
 ```
 npm install -g github:tricko3D/solofactory          # latest main
-npm install -g github:tricko3D/solofactory#v0.6.0   # a tag, branch or commit
+npm install -g github:tricko3D/solofactory#v0.7.0   # a tag, branch or commit
 solo --version
 ```
 
@@ -61,6 +61,7 @@ Refinement establishes approved behaviour, authority, acceptance criteria, effor
 | `refine-verification` | You | Establish verification strategy and proof requirements. |
 | `build` | You | Implement and verify approved scope. |
 | `orchestrate` | Agent, from build | Coordinate execution and persistent state. |
+| `tdd` | Agent, from build, or you | Build test-first at agreed seams with independent expected values. |
 | `code-review` | You or agent | Challenge material correctness and quality claims. |
 | `e2e-review` | You or agent | Explore real application behaviour. |
 | `maintain-feature-map` | Agent or you | Maintain observed behaviour and verification drivers. |

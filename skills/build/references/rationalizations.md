@@ -34,3 +34,8 @@ Treat these as review triggers, not forbidden words. Identify actual skipped saf
 | A hard limit is approaching, so I should declare a partial result complete. | Preserve evidence and continuation state. At the enforced limit report capped or timed out, never verified completion unless all required proof exists. |
 | This model is stronger, so the guard is redundant. | Protect invariants; test any adaptive removal on the failure the mechanism addressed. |
 | More sub-agents must improve quality. | Delegate for a real constraint or measured benefit, not role names or habit. |
+| I'll compute the expected value with the same helper. | Take expected values from a source independent of the code under test; a recomputed value passes by construction. |
+| I'll snapshot the current output as the expected result. | Check the captured value against the spec or a worked example first; unchecked output is not an oracle. |
+| This is just wiring, so it needs no proof. | Record the no-oracle classification and the alternative proof that exercises the wiring. |
+| I'll write all the tests first, then the code. | Work one behaviour at a time: one failing test, the code it needs, green, then the next. |
+| This seam is easier to test at. | Test only at agreed seams; escalate a missing seam as a strategy amendment. |
