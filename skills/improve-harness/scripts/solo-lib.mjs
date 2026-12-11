@@ -10,7 +10,7 @@ export const STATE_DIR = '.agent-dev';
 export const APPROVALS_FILE = `${STATE_DIR}/approvals.jsonl`;
 export const APPROVAL_USES_FILE = `${STATE_DIR}/approval-uses.jsonl`;
 
-export const SOLO_VERSION = '0.7.0';
+export const SOLO_VERSION = '0.8.0';
 export const FORMAT_VERSION = 1;
 export const MIN_NODE_MAJOR = 26;
 export const FORMAT_FILE = `${STATE_DIR}/solo.json`;
@@ -25,6 +25,14 @@ export const MECHANISM_STATUS = ['unmeasured', 'measured-benefit', 'review-candi
 export const RULE_ENFORCEMENT = ['lint', 'dependency-check', 'type-system', 'test', 'hook', 'ci', 'review', 'none'];
 export const RULE_STATUS = ['proposed', 'active', 'retired'];
 export const REPLAY_STATUS = ['unverified', 'verified', 'failed', 'blocked'];
+export const TRACKERS = ['local', 'github', 'gitlab', 'other'];
+export const REMOTE_TRACKERS = ['github', 'gitlab'];
+export const FILING_POLICIES = ['autonomous', 'draft-only'];
+export const DOMAIN_LAYOUTS = ['single-context', 'multi-context'];
+export const ISSUE_STATUS = ['open', 'in-progress', 'blocked', 'resolved', 'wontfix'];
+export const CLOSED_ISSUE_STATUS = ['resolved', 'wontfix'];
+export const ISSUE_TYPES = ['defect', 'gap', 'decision', 'follow-up', 'harness'];
+export const ISSUE_FILE_RE = /^(I-\d{4,})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
 export const FRICTION_HEADER = 'timestamp,event_id,run_id,feature_id,slice_id,agent_role,stage,event_type,defect_id,attempt,reason,evidence_ref';
 
 export class ParseError extends Error {}
@@ -240,6 +248,14 @@ function splitRow(l) {
   }
   cells.push(cur.trim());
   return cells;
+}
+
+function sectionBody(text, heading) {
+  const L = splitLines(text);
+  const start = L.findIndex((l) => l.replace(/^##\s+/, '').trim() === heading && /^## /.test(l));
+  if (start < 0) return null;
+  const end = L.findIndex((l, k) => k > start && /^## /.test(l));
+  return L.slice(start + 1, end < 0 ? L.length : end).join('\n').trim();
 }
 
 /** Every pipe table outside code fences, with its section heading and 1-based line numbers. */
@@ -627,6 +643,7 @@ export function validateProject(root) {
     }
   }
 
+  const featureRequirements = new Map();
   for (const e of listDir(featuresDir)) {
     if (!e.isDirectory()) continue;
     const id = e.name; const dir = join(featuresDir, id);
@@ -653,6 +670,7 @@ export function validateProject(root) {
         if (requirementIds.has(rid)) err(planned, row.line, `duplicate Requirement ID ${rid}`);
         requirementIds.add(rid);
       }
+      featureRequirements.set(id, requirementIds);
     }
 
     const strategy = join(dir, 'verification.md');
@@ -700,6 +718,8 @@ export function validateProject(root) {
       }
     }
   }
+
+  validateTrackerAndIssues({ root, err, warn, read, indexed, featureRequirements });
 
   // Run configuration
   const configFile = join(root, STATE_DIR, 'config.yaml');
@@ -874,6 +894,94 @@ export function validateProject(root) {
   }
 
   return { errors, warnings };
+}
+
+const listField = (value) => value.split(/[\s,;]+/).map(stripTicks).filter((t) => !isEmptyCell(t));
+
+function validateTrackerAndIssues({ root, err, warn, read, indexed, featureRequirements }) {
+  const trackerFile = join(root, STATE_DIR, 'issue-tracker.md');
+  let tracker = null;
+  if (existsSync(trackerFile)) {
+    const text = read(trackerFile);
+    const kind = headerField(text, 'Tracker');
+    const filing = headerField(text, 'Filing');
+    if (!kind || !TRACKERS.includes(kind.value)) err(trackerFile, kind?.line ?? null, `Tracker must be one of ${TRACKERS.join(', ')} (run setup)`);
+    else tracker = kind.value;
+    if (!filing || !FILING_POLICIES.includes(filing.value)) err(trackerFile, filing?.line ?? null, `Filing must be one of ${FILING_POLICIES.join(', ')}; it records whether agents may write to the tracker`);
+    else if (tracker === 'local' && filing.value !== 'autonomous') err(trackerFile, filing.line, 'a local tracker is part of the repository, so Filing must be autonomous');
+    if (REMOTE_TRACKERS.includes(tracker)) {
+      const repo = headerField(text, 'Repository');
+      if (!repo || !/^[^\s/<>]+(?:\/[^\s/<>]+)+$/.test(repo.value)) err(trackerFile, repo?.line ?? null, `a ${tracker} tracker needs Repository: <owner/name>, so issues never go to a fork's upstream`);
+    }
+  }
+
+  const domainFile = join(root, STATE_DIR, 'domain.md');
+  if (existsSync(domainFile)) {
+    const layout = headerField(read(domainFile), 'Layout');
+    if (!layout || !DOMAIN_LAYOUTS.includes(layout.value)) err(domainFile, layout?.line ?? null, `Layout must be one of ${DOMAIN_LAYOUTS.join(', ')}`);
+  }
+
+  const issuesDir = join(root, STATE_DIR, 'issues');
+  const issues = new Map();
+  for (const e of listDir(issuesDir)) {
+    if (!e.isFile() || !e.name.endsWith('.md')) continue;
+    const abs = join(issuesDir, e.name);
+    const m = e.name.match(ISSUE_FILE_RE);
+    if (!m) { err(abs, null, 'issue files are named I-NNNN-<lowercase-slug>.md'); continue; }
+    const id = m[1];
+    if (issues.has(id)) { err(abs, null, `duplicate issue ID ${id}`); continue; }
+    const text = read(abs);
+    const lines = splitLines(text);
+    const heading = lines.findIndex((l) => /^# /.test(l));
+    const title = heading < 0 ? null : lines[heading].match(/^# (I-\d{4,}):\s*(\S.*)$/);
+    if (!title) err(abs, heading < 0 ? null : heading + 1, `the first heading must be "# ${id}: <title>"`);
+    else if (title[1] !== id) err(abs, heading + 1, `heading names ${title[1]} but the file is ${id}`);
+    const field = (name) => headerField(text, name);
+    issues.set(id, { abs, text, field, status: field('Status')?.value });
+  }
+
+  if (issues.size && tracker !== 'local') {
+    warn(issuesDir, null, existsSync(trackerFile)
+      ? `local issue files exist but the tracker is ${tracker ?? 'unset'}; migrate or close them`
+      : `local issue files exist but ${STATE_DIR}/issue-tracker.md does not (run setup)`);
+  }
+
+  for (const [id, { abs, text, field, status }] of issues) {
+    const st = field('Status');
+    if (!st || !ISSUE_STATUS.includes(st.value)) err(abs, st?.line ?? null, `${id}: Status must be one of ${ISSUE_STATUS.join(', ')}`);
+    const type = field('Type');
+    if (!type || !ISSUE_TYPES.includes(type.value)) err(abs, type?.line ?? null, `${id}: Type must be one of ${ISSUE_TYPES.join(', ')}`);
+
+    const feature = field('Feature');
+    const featureId = feature && !isEmptyCell(feature.value) ? stripTicks(feature.value) : null;
+    if (!feature) err(abs, null, `${id}: Feature is required (a feature ID, or none)`);
+    else if (featureId && indexed.size && !indexed.has(featureId)) err(abs, feature.line, `${id}: Feature ${featureId} is not in ${FEATURES_DIR}/index.md`);
+
+    const reqs = field('Requirements');
+    for (const r of reqs ? listField(reqs.value) : []) {
+      if (!featureId) { err(abs, reqs.line, `${id}: requirement ${r} needs a Feature`); continue; }
+      const known = featureRequirements.get(featureId);
+      if (known && !known.has(r)) err(abs, reqs.line, `${id}: ${r} is not a requirement in ${featureId}/planned.md`);
+    }
+
+    const blockedBy = field('Blocked by');
+    const blockers = blockedBy ? listField(blockedBy.value) : [];
+    for (const b of blockers) {
+      if (b === id) err(abs, blockedBy.line, `${id}: an issue cannot block itself`);
+      else if (!issues.has(b)) err(abs, blockedBy.line, `${id}: Blocked by names ${b}, which has no file in ${STATE_DIR}/issues/`);
+    }
+    if (status === 'blocked' && !blockers.length) {
+      err(abs, st.line, `${id}: a blocked issue lists its blockers on "Blocked by"; give an external blocker its own issue`);
+    }
+    if (status === 'blocked' && blockers.length && blockers.every((b) => CLOSED_ISSUE_STATUS.includes(issues.get(b)?.status))) {
+      warn(abs, st.line, `${id}: every blocker is closed, so this issue is startable`);
+    }
+
+    if (CLOSED_ISSUE_STATUS.includes(status)) {
+      const resolution = sectionBody(text, 'Resolution');
+      if (!resolution || /^<.*>$/s.test(resolution)) err(abs, st.line, `${id}: a ${status} issue needs a "## Resolution" section saying what changed and the evidence, or who decided`);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

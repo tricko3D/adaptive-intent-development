@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(/.agent-dev/approvals.jsonl)",
+      "Edit(/.agent-dev/approval-uses.jsonl)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {
+      "denyWrite": [
+        ".agent-dev/approvals.jsonl",
+        ".agent-dev/approval-uses.jsonl"
+      ]
+    }
+  }
+}

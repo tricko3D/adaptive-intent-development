@@ -227,6 +227,133 @@ describe('solo-check validate', () => {
   });
 });
 
+const ISSUE = (id, { status = 'open', type = 'defect', feature = 'F-001', requirements = 'F-001.R1', blockedBy = 'none', resolution = '' } = {}) => `# ${id}: Export drops the header row
+
+Status: ${status}
+Type: ${type}
+Feature: ${feature}
+Requirements: ${requirements}
+Blocked by: ${blockedBy}
+Source: e2e-review R-20261210-1
+
+## Description
+The exported CSV has no header row.
+
+## Evidence
+.agent-dev/evidence/R-20261210-1/s1.replay.yaml
+
+## Comments
+
+## Resolution
+${resolution}
+`;
+
+function localTracker() {
+  const root = baseline();
+  write(root, {
+    '.agent-dev/issue-tracker.md': readFileSync(join(repo, 'templates/issue-tracker-local.md'), 'utf8'),
+    '.agent-dev/domain.md': readFileSync(join(repo, 'templates/domain.md'), 'utf8').replace('Layout: single-context | multi-context', 'Layout: single-context'),
+  });
+  return root;
+}
+
+describe('issue tracker and domain context', () => {
+  const warnings = (root) => validateProject(root).warnings.map((w) => `${w.file}: ${w.message}`);
+
+  test('the local tracker template and well-formed issues validate', () => {
+    const root = localTracker();
+    write(root, {
+      '.agent-dev/issues/I-0001-export-header.md': ISSUE('I-0001'),
+      '.agent-dev/issues/I-0002-export-encoding.md': ISSUE('I-0002', { status: 'blocked', blockedBy: 'I-0001' }),
+      '.agent-dev/issues/I-0003-pick-delimiter.md': ISSUE('I-0003', { status: 'resolved', type: 'decision', requirements: 'none', resolution: 'Comma, decided by the developer in abc123.' }),
+      '.agent-dev/issues/I-0004-harness-retry.md': ISSUE('I-0004', { type: 'harness', feature: 'none', requirements: 'none' }),
+    });
+    assert.deepEqual(messages(root), []);
+    assert.deepEqual(warnings(root), []);
+  });
+
+  test('tracker configuration records a known tracker, filing authority and repository', () => {
+    const cases = [
+      ['Tracker: jira\nFiling: autonomous\n', /Tracker must be one of local, github, gitlab, other/],
+      ['Tracker: local\n', /Filing must be one of autonomous, draft-only/],
+      ['Tracker: local\nFiling: draft-only\n', /local tracker .* Filing must be autonomous/],
+      ['Tracker: github\nFiling: draft-only\n', /github tracker needs Repository/],
+      ['Tracker: gitlab\nRepository: <group/name>\nFiling: autonomous\n', /gitlab tracker needs Repository/],
+    ];
+    for (const [header, expected] of cases) {
+      const root = baseline();
+      write(root, { '.agent-dev/issue-tracker.md': `# Issue tracker\n\n${header}` });
+      assert.match(messages(root).join('\n'), expected, header);
+    }
+    const root = baseline();
+    write(root, { '.agent-dev/issue-tracker.md': '# Issue tracker\n\nTracker: github\nRepository: acme/shop\nFiling: draft-only\n' });
+    assert.deepEqual(messages(root), []);
+  });
+
+  test('domain context names a known layout', () => {
+    const root = baseline();
+    write(root, { '.agent-dev/domain.md': readFileSync(join(repo, 'templates/domain.md'), 'utf8') });
+    assert.match(messages(root).join('\n'), /Layout must be one of single-context, multi-context/);
+  });
+
+  test('issue files are named, headed and classified consistently', () => {
+    const root = localTracker();
+    write(root, {
+      '.agent-dev/issues/export bug.md': ISSUE('I-0009'),
+      '.agent-dev/issues/I-0001-export.md': ISSUE('I-0002'),
+      '.agent-dev/issues/I-0003-export.md': ISSUE('I-0003', { status: 'done', type: 'bug' }),
+      '.agent-dev/issues/I-0004-export.md': ISSUE('I-0004', { feature: 'F-404', requirements: 'none' }),
+      '.agent-dev/issues/I-0005-export.md': ISSUE('I-0005', { requirements: 'F-001.R9' }),
+      '.agent-dev/issues/I-0006-export.md': ISSUE('I-0006', { feature: 'none' }),
+    });
+    const errs = messages(root).join('\n');
+    for (const re of [/export bug.md: issue files are named I-NNNN-<lowercase-slug>.md/, /heading names I-0002 but the file is I-0001/,
+      /I-0003: Status must be one of/, /I-0003: Type must be one of/, /I-0004: Feature F-404 is not in .features\/index.md/,
+      /I-0005: F-001.R9 is not a requirement in F-001\/planned.md/, /I-0006: requirement F-001.R1 needs a Feature/]) {
+      assert.match(errs, re);
+    }
+  });
+
+  test('blockers must exist, and a blocked issue must name one', () => {
+    const root = localTracker();
+    write(root, {
+      '.agent-dev/issues/I-0001-a.md': ISSUE('I-0001', { status: 'blocked', blockedBy: 'I-0001' }),
+      '.agent-dev/issues/I-0002-b.md': ISSUE('I-0002', { blockedBy: 'I-0042' }),
+      '.agent-dev/issues/I-0003-c.md': ISSUE('I-0003', { status: 'blocked' }),
+    });
+    const errs = messages(root).join('\n');
+    assert.match(errs, /I-0001: an issue cannot block itself/);
+    assert.match(errs, /I-0002: Blocked by names I-0042, which has no file/);
+    assert.match(errs, /I-0003: a blocked issue lists its blockers/);
+  });
+
+  test('closing an issue needs a resolution', () => {
+    const root = localTracker();
+    const template = readFileSync(join(repo, 'templates/issue.md'), 'utf8');
+    const placeholder = template.slice(template.indexOf('## Resolution'));
+    write(root, {
+      '.agent-dev/issues/I-0001-a.md': ISSUE('I-0001', { status: 'resolved' }),
+      '.agent-dev/issues/I-0002-b.md': ISSUE('I-0002', { status: 'wontfix' }).replace(/## Resolution[\s\S]*$/, placeholder),
+    });
+    const errs = messages(root).join('\n');
+    assert.match(errs, /I-0001: a resolved issue needs a "## Resolution" section/);
+    assert.match(errs, /I-0002: a wontfix issue needs a "## Resolution" section/);
+  });
+
+  test('warns when local issues outlive the local tracker, or a blocked issue is startable', () => {
+    const root = baseline();
+    write(root, {
+      '.agent-dev/issue-tracker.md': '# Issue tracker\n\nTracker: github\nRepository: acme/shop\nFiling: autonomous\n',
+      '.agent-dev/issues/I-0001-a.md': ISSUE('I-0001', { status: 'resolved', resolution: 'Fixed in abc123, see I-0001 evidence.' }),
+      '.agent-dev/issues/I-0002-b.md': ISSUE('I-0002', { status: 'blocked', blockedBy: 'I-0001' }),
+    });
+    assert.deepEqual(messages(root), []);
+    const ws = warnings(root).join('\n');
+    assert.match(ws, /local issue files exist but the tracker is github/);
+    assert.match(ws, /I-0002: every blocker is closed/);
+  });
+});
+
 describe('solo-check stale', () => {
   const git = (root, ...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' });
   test('flags verified claims whose sources changed and unmapped changes', () => {

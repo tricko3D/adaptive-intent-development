@@ -25,7 +25,7 @@ Add `-a <agent>` to pick the agent and `-g` to install for all projects. Install
 
 From a local clone, use `/plugin marketplace add ./path/to/clone` or `npx skills@latest add ./path/to/clone`.
 
-With `npx skills`, the skills are not namespaced, so `code-review` replaces Claude Code's built-in `/code-review`, and may clash with another library's `code-review` or `build`. Use the plugin if that matters.
+With `npx skills`, the skills are not namespaced, so `code-review` replaces Claude Code's built-in `/code-review`, and may clash with another library's `code-review`, `build` or `setup`. Use the plugin if that matters.
 
 **The `solo` command (any terminal, no Claude Code needed)**
 
@@ -33,7 +33,7 @@ Needs Node 26 or later. Installed from GitHub; the package is not on the npm reg
 
 ```
 npm install -g github:tricko3D/solofactory          # latest main
-npm install -g github:tricko3D/solofactory#v0.7.0   # a tag, branch or commit
+npm install -g github:tricko3D/solofactory#v0.8.0   # a tag, branch or commit
 solo --version
 ```
 
@@ -45,11 +45,11 @@ The CLI runs the same `runtime/solo-check.mjs` that the plugin and the skills ru
 
 ## Lifecycle
 
-Intent → `/refine` → `/refine-verification` → `/build [slice <id-or-description>]` → reconciliation → developer acceptance.
+`/setup` (once per project) → intent → `/refine` → `/refine-verification` → `/build [slice <id-or-description>]` → reconciliation → developer acceptance.
 
 Plugin installs prefix each command with `solo:`, for example `/solo:refine`.
 
-Refinement establishes approved behaviour, authority, acceptance criteria, effort and execution expectations. Build coordinates implementation, verification, risk-based review and feature-map maintenance. `/code-review` and `/e2e-review` can also be invoked directly.
+Setup records where the project tracks issues, whether agents may file them, and where its glossary and ADRs live. Refinement establishes approved behaviour, authority, acceptance criteria, effort and execution expectations. Build coordinates implementation, verification, risk-based review and feature-map maintenance. `/code-review` and `/e2e-review` can also be invoked directly.
 
 `/improve-harness` addresses observed friction. `/audit-harness` challenges existing mechanisms and recalibrates them as models change. Both preserve invariants and require evidence for changes.
 
@@ -57,6 +57,7 @@ Refinement establishes approved behaviour, authority, acceptance criteria, effor
 
 | Skill | Invoked by | Responsibility |
 |---|---|---|
+| `setup` | You | Configure the issue tracker, filing authority and domain docs. |
 | `refine` | You | Resolve intent, decisions, authority and task execution profiles. |
 | `refine-verification` | You | Establish verification strategy and proof requirements. |
 | `build` | You | Implement and verify approved scope. |
@@ -75,7 +76,7 @@ The "You" restriction relies on `disable-model-invocation`, which not every agen
 
 The record checker (Node 26 or later, no dependencies) checks the records mechanically. It is the `solo` command when installed from npm, and `solo-check.mjs` in each skill's `scripts/` folder and in `runtime/`; both take the same commands, described in [The solo command](#the-solo-command).
 
-`validate` rejects, among other things: an approved spec without a matching developer approval or changed since approval; a verified claim, slice or replay session without its revision or with evidence that does not exist; a feature folder missing from the index; an interop flag that is not a YAML boolean; `developer_acceptance_required: false`; a retired mechanism without measurements; an active mechanical architecture rule without a check command.
+`validate` rejects, among other things: an approved spec without a matching developer approval or changed since approval; a verified claim, slice or replay session without its revision or with evidence that does not exist; a feature folder missing from the index; an interop flag that is not a YAML boolean; `developer_acceptance_required: false`; a retired mechanism without measurements; an active mechanical architecture rule without a check command; an issue tracker without a known `Tracker`, a `Filing` policy or, for GitHub and GitLab, a `Repository`; a local issue with an unknown status, type, feature, requirement or blocker, a blocked issue that names no blocker, or a closed issue without a resolution.
 
 The Claude Code plugin also installs hooks (`hooks/hooks.json`), active only in projects that have `.agent-dev/` or `.features/`:
 
@@ -197,6 +198,10 @@ The layout `solo` reads:
 .agent-dev/runs/<run-id>/metrics.json
 .agent-dev/evidence/<run-id>/<session-id>.replay.yaml
 .agent-dev/friction.csv
+.agent-dev/issue-tracker.md                        # written by /setup
+.agent-dev/domain.md                               # written by /setup
+.agent-dev/issues/I-NNNN-<slug>.md                 # local tracker only
+.agent-dev/issue-drafts/<slug>.md                  # remote tracker with Filing: draft-only
 .agent-dev/harness-mechanisms.yaml
 .agent-dev/architecture-rules.yaml
 .agent-dev/interop/<tool-id>.yaml
