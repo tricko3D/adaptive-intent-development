@@ -25,11 +25,7 @@ Treat these as review triggers, not forbidden words. Identify actual skipped saf
 | The recording from the previous build is good enough. | Tie evidence to the exact tested revision; re-prove impacted paths. |
 | More prompt instructions will fix recurring mistakes. | Prefer executable safeguards and better tools when the rule is mechanically enforceable. |
 | The model will know this is a long-running task. | State the expected execution horizon, effort, definition of done and stop conditions explicitly in the dispatched task brief. |
-| I have reached the estimated duration, so I am done. | An estimate is not a completion condition or a ceiling; inspect remaining requirements and continue if authorized. |
-| I finished early, so I should keep working until the target duration. | Stop at verified completion; never manufacture effort, wait or expand scope to fill time. |
-| I have plenty of estimated time left, so I can stop now and leave the remaining work for later. | Continue through outstanding acceptance and proof requirements while authorized; a plausible result is not completion. |
-| The estimate is nearly exhausted, so I need to rush or skip checks. | Preserve the quality and verification bar. Reassess remaining work and revise the estimate; an estimate is not a deadline. |
-| I finished much faster than expected, so I must have missed something. | Assess completeness against current acceptance criteria and required proof, not elapsed time. Investigate actual gaps, not speed alone. |
+| The estimate says I should stop, rush or keep going. | An estimate is not a completion condition, deadline or minimum. Judge completeness against acceptance criteria and required proof: stop at verified completion, continue while requirements remain, and revise the estimate rather than skipping checks. |
 | I still have time left, so I can improve unrelated code. | Duration does not expand scope or authority. Record unrelated findings without implementing them. |
 | A hard limit is approaching, so I should declare a partial result complete. | Preserve evidence and continuation state. At the enforced limit report capped or timed out, never verified completion unless all required proof exists. |
 | This model is stronger, so the guard is redundant. | Protect invariants; test any adaptive removal on the failure the mechanism addressed. |
