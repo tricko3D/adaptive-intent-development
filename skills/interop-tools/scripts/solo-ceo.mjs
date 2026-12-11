@@ -1065,16 +1065,24 @@ export function lifecycleReport(root) {
   const actions = []; const human = [];
   if (!vision.exists) actions.push({ owner: 'product-manager', action: 'discover', message: `no ${REFINED_VISION_FILE}: run product-wide discovery from the human's vision` });
   else if (!vision.approved) human.push({ type: 'vision', message: 'approve the refined vision', command: `solo approve --kind vision --target ${VISION_TARGET}` });
-  const answered = new Set([...outcomes(root).map((o) => `${o.decision} ${o.packet_hash}`), ...delegatedLog(root).filter((x) => x.type === 'decided').map((x) => `${x.decision} ${x.packet_hash}`)]);
+  const ledger = loadLedger(root); const outs = outcomes(root); const delegated = delegatedLog(root);
   for (const d of listDecisions(root)) {
     if (d.status !== 'open') continue;
     const packet = latestPacket(root, d.id);
-    if (!packet || packet.packet_hash !== d.hash) actions.push({ owner: d.asked_by ?? 'ceo', action: 'open-packet', decision: d.id, message: `run "solo-check decision open ${d.id}" before it is presented` });
-    else if (!answered.has(`${d.id} ${packet.packet_hash}`)) {
-      const undispatched = configuredSlots(root).filter((slot) => !slotAttempts(root, slot, packet.payload_hash).attempts.length);
-      const step = undispatched.length ? `run "solo decision predict ${d.id}" on its own (${undispatched.join(', ')} not yet dispatched), then present it` : `present ${d.id}`;
-      actions.push({ owner: 'ceo', action: 'present', decision: d.id, message: `${step}${d.problems.length ? ` (problems: ${d.problems.join('; ')})` : ''}` });
+    if (!packet || packet.packet_hash !== d.hash) { actions.push({ owner: d.asked_by ?? 'ceo', action: 'open-packet', decision: d.id, message: `run "solo-check decision open ${d.id}" before it is presented` }); continue; }
+    const { answer, recommendationRequested } = packetAnswer(packet, outs, ledger);
+    const decided = delegated.some((x) => x.type === 'decided' && x.decision === d.id && x.packet_hash === packet.packet_hash);
+    if (answer || decided) {
+      actions.push({ owner: d.asked_by ?? 'ceo', action: 'record-outcome', decision: d.id, message: `${d.id} is ${decided ? 'decided under delegation' : 'answered'}: set Status: ${decided ? 'delegated' : 'decided'} and record the human's rationale` });
+      continue;
     }
+    if (recommendationRequested) {
+      actions.push({ owner: 'ceo', action: 'present', decision: d.id, message: `the human asked for a recommendation on ${d.id}: have ${d.asked_by ?? 'its asker'} add it to Exploration, then present ${d.id} again (it is now assisted)` });
+      continue;
+    }
+    const undispatched = configuredSlots(root).filter((slot) => !slotAttempts(root, slot, packet.payload_hash).attempts.length);
+    const step = undispatched.length ? `run "solo decision predict ${d.id}" on its own (${undispatched.join(', ')} not yet dispatched), then present it` : `present ${d.id}`;
+    actions.push({ owner: 'ceo', action: 'present', decision: d.id, message: `${step}${d.problems.length ? ` (problems: ${d.problems.join('; ')})` : ''}` });
   }
   for (const x of st.human_decisions) {
     if (x.type === 'refinement') actions.push({ owner: 'product-manager', action: 'refine', message: x.message, blocks: x.blocks ?? [] });
@@ -1151,6 +1159,10 @@ export function validateCeoRecords(root) {
       const d = readDecision(root, f.replace(/\.md$/, ''));
       const strict = ['open', 'decided', 'delegated'].includes(d.status);
       for (const p of d.problems) (strict ? err : warn)(rel, null, p);
+      const latest = latestPacket(root, d.id);
+      if (d.status === 'open' && latest?.packet_hash === d.hash && packetAnswer(latest, outcomes(root), loadLedger(root)).answer) {
+        warn(rel, null, `${d.id} is answered, but its Status is still open; set Status: decided and record the human's rationale`);
+      }
       if (d.status === 'decided' && !outcomes(root).some((o) => o.decision === d.id) && !resolvedDecisions(root).some((r) => r.decision === d.id && r.outcome)) {
         warn(rel, null, `${d.id} is decided but no runtime-captured answer exists; it will not count for calibration`);
       }

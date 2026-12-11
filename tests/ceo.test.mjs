@@ -825,6 +825,23 @@ describe('lifecycle routing and the refined vision', () => {
     assert.equal(r.actions.find((a) => a.owner === 'product-manager')?.action, 'draft-mission');
   });
 
+  test('a request for a recommendation keeps the decision in the lifecycle until the human answers, then the asker records the outcome', () => {
+    const root = project();
+    experiment(root, { ceo: R(WHOLE), external: R(WHOLE) });
+    decide(root, 'D-0001', 'Need a recommendation');
+    const pending = json(root, 'lifecycle').data.actions.find((a) => a.decision === 'D-0001');
+    assert.equal(pending.action, 'present');
+    assert.match(pending.message, /asked for a recommendation on D-0001: have product-analyst add it to Exploration, then present D-0001 again/);
+    answer(root, 'D-0001', OPTS[1]);
+    const answered = json(root, 'lifecycle').data.actions.find((a) => a.decision === 'D-0001');
+    assert.deepEqual([answered.owner, answered.action], ['product-analyst', 'record-outcome']);
+    assert.match(cli(root, 'validate').stdout, /D-0001 is answered, but its Status is still open; set Status: decided/);
+    write(root, { '.agent-dev/decisions/D-0001.md': DECISION().replace('Status: open', 'Status: decided') });
+    assert.equal(json(root, 'lifecycle').data.actions.some((a) => a.decision === 'D-0001'), false);
+    assert.doesNotMatch(cli(root, 'validate').stdout, /still open/);
+    assert.doesNotMatch(JSON.stringify(json(root, 'lifecycle').data), /\/product-manager/, 'the CEO routes; the human never types a role command');
+  });
+
   test('an approved refined vision must cite a usable vision approval and name the original vision', () => {
     const root = project();
     write(root, { '.agent-dev/refined-vision.md': readFileSync(join(repo, 'templates/refined-vision.md'), 'utf8').replace('Status: draft | approved', 'Status: approved').replace(/^Vision: .*$/m, 'Vision: -') });

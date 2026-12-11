@@ -81,7 +81,7 @@ When a report ends with `WAITING ON <ID>`, or you frame a decision yourself:
    - Show the human the packet's text verbatim, with nothing added.
    - Then ask with AskUserQuestion: header `<ID>`, the question and option labels and descriptions exactly as logged, and `Need a recommendation` last. The runtime refuses any other presentation and records the answer.
    - If the human chooses `Need a recommendation`, the decision becomes assisted. Have the role that framed it recommend in the Exploration section, then present it again.
-6. **Answer.** Resume the asker with `<ID> answered: <answer> (recorded by the runtime)`. If the human answered in free text, pass their words on as they are. When the human added an option or changed the question, the asker frames a new record with `Revises: <ID>` instead of reusing this one.
+6. **Answer.** Resume the asker with `<ID> answered: <answer> (recorded by the runtime)`. If the human answered in free text, pass their words on as they are. When the human added an option or changed the question, the asker frames a new record with `Revises: <ID>` instead of reusing this one. The asker then sets `Status: decided` and writes the human's reasons under Rationale; `lifecycle` lists an answered record still marked open until it does.
 
 Exploration is different. During discovery and design discussion, managers and researchers challenge, propose and recommend freely. Encourage the human to read the findings. Only a formal packet must be neutral.
 

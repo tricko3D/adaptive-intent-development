@@ -12,7 +12,7 @@ export const STATE_DIR = '.agent-dev';
 export const APPROVALS_FILE = `${STATE_DIR}/approvals.jsonl`;
 export const APPROVAL_USES_FILE = `${STATE_DIR}/approval-uses.jsonl`;
 
-export const SOLO_VERSION = '0.13.0';
+export const SOLO_VERSION = '0.13.1';
 export const FORMAT_VERSION = 1;
 export const MIN_NODE_MAJOR = 26;
 export const FORMAT_FILE = `${STATE_DIR}/solo.json`;
@@ -2335,7 +2335,7 @@ export function operationStatus(root, { now = new Date() } = {}) {
 
   const decisions = [];
   const blocks = (pred) => backlog.items.filter(pred).map((i) => i.id);
-  if (!mission.exists) decisions.push({ type: 'mission', message: `write the mission in ${MISSION_FILE} (the Product Manager drafts it with you: /product-manager)` });
+  if (!mission.exists) decisions.push({ type: 'mission', message: `write the mission in ${MISSION_FILE} (the Product Manager drafts it with the human)` });
   else if (!approved) decisions.push({ type: 'mission', message: 'approve the mission and its operating envelope', command: `solo approve --kind mission --target ${MISSION_TARGET}` });
   const draftContracts = readContracts(root).filter((c) => c.status?.value === 'draft');
   if (draftContracts.length) {
