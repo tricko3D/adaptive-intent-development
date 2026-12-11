@@ -743,6 +743,9 @@ describe('Claude Code settings for the sandbox', () => {
     assert.deepEqual(JSON.parse(readFileSync(join(repo, 'templates/claude-settings.json'), 'utf8')), BASE_CLAUDE_SETTINGS);
     for (const tracker of [null, 'local', 'other']) assert.deepEqual(soloClaudeSettings({ tracker, filing: 'autonomous' }), BASE_CLAUDE_SETTINGS);
     assert.deepEqual(soloClaudeSettings({ localServers: true }).sandbox.network, { allowLocalBinding: true });
+    const github = soloClaudeSettings({ tracker: 'github', filing: 'autonomous' }).sandbox.excludedCommands;
+    assert.deepEqual(github.slice(0, 2), ['solo operation assign *', 'solo operation integrate *'], 'the sandbox makes .git/worktrees read-only, so the operation creates its worktrees outside it');
+    assert.ok(github.includes('gh issue create *') && github.includes('solo sync-issues *'), 'tracker commands are added, not substituted');
     assert.equal('enableWeakerNetworkIsolation' in soloClaudeSettings({ tracker: 'github', filing: 'autonomous', localServers: true }).sandbox, false);
   });
 

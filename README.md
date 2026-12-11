@@ -149,10 +149,13 @@ The agent's shell runs with your operating-system permissions, so the hooks are 
   "sandbox": {
     "enabled": true,
     "allowUnsandboxedCommands": false,
+    "excludedCommands": ["solo operation assign *", "solo operation integrate *"],
     "filesystem": { "denyWrite": [".agent-dev/approvals.jsonl", ".agent-dev/approval-uses.jsonl"] }
   }
 }
 ```
+
+(The real lists also protect the CEO's records under `.agent-dev/ceo/`; `solo claude-settings` prints them in full.) The two excluded commands create and use the operation's git worktrees: the sandbox makes `.git/worktrees` read-only, so they run outside it, and only as the installed `solo` command on its own.
 
 With these settings, Bash commands run in Claude Code's sandbox and cannot write the ledger, and the agent cannot rerun a command outside the sandbox. Hooks and your own terminal stay outside the sandbox, so `solo approve` and use recording keep working. Git operations that rewrite the ledger, such as checkout or pull, then fail inside the sandbox, so run those yourself.
 

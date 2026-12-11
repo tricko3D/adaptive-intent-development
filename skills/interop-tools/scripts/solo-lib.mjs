@@ -12,7 +12,7 @@ export const STATE_DIR = '.agent-dev';
 export const APPROVALS_FILE = `${STATE_DIR}/approvals.jsonl`;
 export const APPROVAL_USES_FILE = `${STATE_DIR}/approval-uses.jsonl`;
 
-export const SOLO_VERSION = '0.14.0';
+export const SOLO_VERSION = '0.14.1';
 export const FORMAT_VERSION = 1;
 export const MIN_NODE_MAJOR = 26;
 export const FORMAT_FILE = `${STATE_DIR}/solo.json`;
@@ -1184,11 +1184,13 @@ export function trackerSandboxExclusions(kind, filing) {
 }
 
 const SANDBOX_DENY_WRITE = [APPROVALS_FILE, APPROVAL_USES_FILE, ...HOOK_WRITTEN_FILES];
+export const OPERATION_WORKTREE_COMMANDS = ['solo operation assign', 'solo operation integrate'];
 export const BASE_CLAUDE_SETTINGS = {
   permissions: { deny: [...SANDBOX_DENY_WRITE, ...APPEND_ONLY_FILES].map((f) => `Edit(/${f})`) },
   sandbox: {
     enabled: true,
     allowUnsandboxedCommands: false,
+    excludedCommands: OPERATION_WORKTREE_COMMANDS.map((c) => `${c} *`),
     filesystem: { denyWrite: SANDBOX_DENY_WRITE },
   },
 };
@@ -1197,7 +1199,7 @@ export const BASE_CLAUDE_SETTINGS = {
 export function soloClaudeSettings({ tracker = null, filing = null, localServers = false } = {}) {
   const settings = structuredClone(BASE_CLAUDE_SETTINGS);
   const excluded = trackerSandboxExclusions(tracker, filing);
-  if (excluded.length) settings.sandbox.excludedCommands = excluded;
+  settings.sandbox.excludedCommands = [...settings.sandbox.excludedCommands, ...excluded];
   if (localServers) settings.sandbox.network = { allowLocalBinding: true };
   return settings;
 }

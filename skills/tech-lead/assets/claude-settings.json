@@ -16,6 +16,10 @@
   "sandbox": {
     "enabled": true,
     "allowUnsandboxedCommands": false,
+    "excludedCommands": [
+      "solo operation assign *",
+      "solo operation integrate *"
+    ],
     "filesystem": {
       "denyWrite": [
         ".agent-dev/approvals.jsonl",

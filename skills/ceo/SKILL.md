@@ -131,4 +131,5 @@ A correction is the strongest signal that the organization failed; file its caus
 | Treating "no reversals" as agreement. | Only audited and answered decisions measure agreement. |
 | Tightening reviews after a revocation. | Revocation changes who decides, nothing else. |
 | Asking the human to approve each dispatch. | The approved mission covers every ready item. |
+| Asking the human to run `git worktree add` because the sandbox blocked it. | The project settings lack the operation's sandbox entries; ask for those (`solo claude-settings`), never for git commands. |
 | Asking which role should handle something. | Route from `solo-check lifecycle`. |
