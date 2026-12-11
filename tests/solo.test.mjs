@@ -1,4 +1,5 @@
 // Run with: node --test tests/
+import { chmodSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
@@ -744,7 +745,7 @@ describe('Claude Code settings for the sandbox', () => {
     for (const tracker of [null, 'local', 'other']) assert.deepEqual(soloClaudeSettings({ tracker, filing: 'autonomous' }), BASE_CLAUDE_SETTINGS);
     assert.deepEqual(soloClaudeSettings({ localServers: true }).sandbox.network, { allowLocalBinding: true });
     const github = soloClaudeSettings({ tracker: 'github', filing: 'autonomous' }).sandbox.excludedCommands;
-    assert.deepEqual(github.slice(0, 2), ['solo operation assign *', 'solo operation integrate *'], 'the sandbox makes .git/worktrees read-only, so the operation creates its worktrees outside it');
+    assert.deepEqual(github.slice(0, 4), ['solo operation assign *', 'solo operation commit *', 'solo operation integrate *', 'solo operation base *'], 'the sandbox makes .git/worktrees read-only, so the operation creates its worktrees outside it');
     assert.ok(github.includes('gh issue create *') && github.includes('solo sync-issues *'), 'tracker commands are added, not substituted');
     assert.equal('enableWeakerNetworkIsolation' in soloClaudeSettings({ tracker: 'github', filing: 'autonomous', localServers: true }).sandbox, false);
   });
@@ -1894,6 +1895,51 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
     commitAll(wt, `${item} evidence`);
     return wt;
   };
+
+  test('a worker commits only its own open assignment, without running the project\'s hooks', () => {
+    const root = approved();
+    const hooks = join(root, 'hooks');
+    write(root, { 'hooks/pre-commit': '#!/bin/sh\ntouch "$(dirname "$0")/ran"\nexit 1\n' });
+    chmodSync(join(hooks, 'pre-commit'), 0o755);
+    gitIn(root, 'config', 'core.hooksPath', hooks);
+    assert.match(op(root, 'commit', '--item', 'B-001', '--message', 'x').stderr, /no open assignment with a worktree/);
+    const a = opJson(root, 'assign', '--item', 'B-001').assignment;
+    const wt = join(root, a.worktree);
+    assert.match(op(root, 'commit', '--item', 'B-001', '--message', 'x').stderr, /nothing to commit/);
+    write(wt, { 'src/contracts/a.ts': 'a\n', 'src/contracts/b.ts': 'b\n' });
+    const only = opJson(wt, 'commit', '--item', 'B-001', '--message', 'part; of it', '--paths', 'src/contracts/a.ts');
+    assert.deepEqual([only.files, only.branch], [['src/contracts/a.ts'], 'solo/B-001']);
+    assert.deepEqual(opJson(root, 'commit', '--item', 'B-001', '--message', 'rest').files, ['src/contracts/b.ts']);
+    assert.equal(existsSync(join(hooks, 'ran')), false, 'it runs outside the sandbox, so repository code must not run');
+    write(wt, { '.agent-dev/approvals.jsonl': 'forged\n' });
+    assert.match(op(root, 'commit', '--item', 'B-001', '--message', 'x').stderr, /only the human writes the approval ledger/);
+    rmSync(join(wt, '.git'));
+    gitIn(wt, 'init', '-q', '-b', 'solo/B-001');
+    assert.match(op(root, 'commit', '--item', 'B-001', '--message', 'x').stderr, /not a git worktree of this project/);
+  });
+
+  test('an outdated starting point is refused before it costs an attempt, and moves forward only before integration', () => {
+    const root = approved();
+    const start = gitIn(root, 'rev-parse', 'HEAD').trim();
+    gitIn(root, 'branch', 'solo/integration', start);
+    const contract = join(root, '.agent-dev/contracts/C-001.md');
+    const planned = join(root, '.features/F-001/planned.md');
+    assert.ok(existsSync(contract) && existsSync(planned));
+    opJson(root, 'assign', '--item', 'B-001');
+    op(root, 'release', '--assignment', 'W-1', '--outcome', 'cancelled', '--reason', 'outdated');
+    gitIn(root, 'rm', '-q', '--cached', '.agent-dev/contracts/C-001.md');
+    gitIn(root, 'commit', '-qm', 'contract not recorded');
+    assert.equal(op(root, 'base', '--revision', 'HEAD').status, 0);
+    const refused = op(root, 'assign', '--item', 'B-001');
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /lacks the approved .*C-001\.md.*No attempt was used/);
+    const head = commitAll(root, 'record the contract');
+    assert.equal(opJson(root, 'base', '--revision', 'HEAD').commit, head);
+    const again = opJson(root, 'assign', '--item', 'B-001').assignment;
+    assert.deepEqual([again.attempt, again.base], [2, head], 'the refused assignment was not recorded');
+    assert.equal(gitIn(join(root, again.worktree), 'rev-parse', 'HEAD').trim(), head, 'an untouched worktree is brought up to date');
+    assert.match(op(root, 'base', '--revision', 'HEAD').stderr, /release the open assignments first/);
+  });
 
   test('the backlog derives status from approvals, contracts and typed dependencies', () => {
     const root = project();

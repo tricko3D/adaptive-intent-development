@@ -9,7 +9,7 @@ import { userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  ACCEPTANCE_COVERS, SOLO_VERSION, APPROVALS_FILE, APPROVAL_KINDS, ASSIGNMENT_ROLES, CONTRACTS_DIR, MISSION_FILE, RELEASE_OUTCOMES, REVISION_BOUND_KINDS,
+  commitWork, moveBase, ACCEPTANCE_COVERS, SOLO_VERSION, APPROVALS_FILE, APPROVAL_KINDS, ASSIGNMENT_ROLES, CONTRACTS_DIR, MISSION_FILE, RELEASE_OUTCOMES, REVISION_BOUND_KINDS,
   SUPERVISION_ACTIONS, assignWork, attachWorker, backlogReport, integrateItem, ledgerRoot, operationStatus, releaseAssignment, setPaused, superviseWorker, ContextError, FEATURES_DIR, FORMAT_VERSION, UsageError, acceptanceReport,
   aggregateMetrics, currentRevision, docRevision, evaluateApproval, gitTreeState, isGitRevision, loadLedger, MIN_NODE_MAJOR, findProjectRoot,
   formatProblem, isAidProject, newApprovalId, projectClaudeSettings, recordCheck, resolveApproval, staleClaims, syncGitHubIssues, validateProject,
@@ -98,17 +98,19 @@ const COMMANDS = {
       + `Read-only. Exits 1 when the backlog has problems.\n\n${ROOT_HELP}\n${JSON_HELP}`,
   },
   operation: {
-    summary: 'run the operation: status, assign, attach, note, release, integrate, pause, resume',
+    summary: 'run the operation: status, assign, attach, commit, note, release, integrate, base, pause, resume',
     usage: 'operation SUBCOMMAND [options] [--root DIR] [--json]',
-    options: ['item', 'role', 'no-worktree', 'assignment', 'agent', 'action', 'detail', 'outcome', 'reason', 'evidence', 'root', 'json'], positionals: 1,
+    options: ['item', 'role', 'no-worktree', 'assignment', 'agent', 'action', 'detail', 'outcome', 'reason', 'evidence', 'message', 'paths', 'revision', 'root', 'json'], positionals: 1,
     help: () => 'The CTO\'s deterministic bookkeeping. Every change is an event in .agent-dev/operation/events.jsonl.\n\n'
       + '  status                               assignments as observed in their worktrees, capacity, what to dispatch,\n'
       + '                                       budgets and the human\'s pending decisions; exit 1 when something needs attention\n'
       + `  assign --item ID [--role ROLE] [--no-worktree]\n                                       reserve the next assignment (${ASSIGNMENT_ROLES.join(', ')}), prepare its worktree, print its brief\n`
       + '  attach --assignment ID --agent ID    record which host agent runs the assignment\n'
+      + '  commit --item ID --message TEXT [--paths A,B]\n                                       commit an open assignment\'s work on its own branch (git hooks do not run)\n'
       + `  note --assignment ID --action ACTION --detail TEXT\n                                       record supervision (${SUPERVISION_ACTIONS.join(', ')})\n`
       + `  release --assignment ID --outcome OUTCOME [--reason TEXT] [--evidence PATHS]\n                                       close it (${RELEASE_OUTCOMES.join(', ')}); completed needs verified, committed work\n`
       + '  integrate --item ID                  merge a verified item into the integration branch; exit 1 on conflict\n'
+      + '  base --revision REV                  before anything is integrated, move the integration branch forward to REV\n'
       + '  pause [--reason TEXT] | resume       stop or restart dispatching\n\n'
       + `${ROOT_HELP}\n${JSON_HELP}`,
   },
@@ -378,7 +380,7 @@ function cmdBacklog(opts) {
 
 const OPERATION_OPTIONS = {
   status: [], assign: ['item', 'role', 'no-worktree'], attach: ['assignment', 'agent'], note: ['assignment', 'action', 'detail'],
-  release: ['assignment', 'outcome', 'reason', 'evidence'], integrate: ['item'], pause: ['reason'], resume: [],
+  release: ['assignment', 'outcome', 'reason', 'evidence'], integrate: ['item'], commit: ['item', 'message', 'paths'], base: ['revision'], pause: ['reason'], resume: [],
 };
 
 function cmdOperation(opts) {
@@ -417,6 +419,17 @@ function cmdOperation(opts) {
     if (!opts.item) die('--item is required');
     const { assignment, brief } = run(() => assignWork(root, { item: opts.item, role: opts.role, worktree: !opts['no-worktree'] }));
     print(opts, { assignment, brief }, `${brief}\n\n${PROG}: reserved ${assignment.id}; start the worker with the brief above, then run: ${PROG} operation attach --assignment ${assignment.id} --agent <agent ID>`);
+    return;
+  }
+  if (sub === 'commit') {
+    if (!opts.item) die('--item is required');
+    const r = run(() => commitWork(root, { item: opts.item, message: opts.message, paths: list(opts.paths) }));
+    print(opts, r, `committed ${r.files.length} file(s) on ${r.branch} at ${r.commit}`);
+    return;
+  }
+  if (sub === 'base') {
+    const r = run(() => moveBase(root, { revision: opts.revision }));
+    print(opts, r, `${r.branch} is at ${r.commit}`);
     return;
   }
   if (sub === 'attach') { print(opts, run(() => attachWorker(root, { assignment: opts.assignment, agent: opts.agent })), `attached ${opts.agent} to ${opts.assignment}`); return; }

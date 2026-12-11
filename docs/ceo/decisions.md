@@ -151,3 +151,13 @@ Why the direction in `direction.md` is what it is. One entry per decision: what 
   Judging whether a Proposal is clear stays with the role and the CEO, whose first step is to read it as the human would.
 - **Unchanged:** revision-bound approvals, the ledger and its enforcement, decision IDs, the presentation hash check, dependency tracking, ownership, envelopes and the shadow predictions. The predictors now also receive the Proposal. The context policy and payload schema changed (`solo-context/2`, `solo-decision-payload/2`), so earlier predictions stay in their own cohort.
 - **Legacy:** records opened before 0.14.0 still parse, and "Not as presented" is still accepted. Communication problems on an already-opened record are warnings, not errors, so no live session is blocked.
+
+## D-018 Operation workers save their work through the runtime
+
+- **Status:** proposed, from DeltaPad's first operation, 2026-12-11.
+- **Observed:** Claude Code's sandbox keeps `.git/worktrees` read-only, so workers could edit and test in their worktrees but never commit. Separately, B-001 and B-002 were assigned from an integration branch that lacked the canvas and the approved records, which cost each an attempt with no work done.
+- **Alternatives:** `sandbox.filesystem.allowWrite` for `.git/worktrees` was tried in a live session and does not lift the restriction. Excluding `git commit` itself would run project hooks, which agents can edit, outside the sandbox, on any branch.
+- **Choice:** `solo operation commit` leaves the sandbox and commits only an open assignment's own worktree and branch. It refuses the approval ledger and folders that are not this project's worktrees. `operation assign` refuses an item whose approved records are missing from the integration branch, before recording an attempt. `operation base` moves the integration branch forward to the main checkout's history, only before anything is integrated.
+- **Corrected:** since 0.14.1, `assign` and `integrate` ran outside the sandbox with git hooks enabled. Hooks kept in the working tree could have run there. The runtime now disables hooks and the file-system monitor in every git command it runs.
+- **Accepted cost:** project commit hooks do not run on operation commits. Required checks run through `solo-check record`.
+- **Verified:** in a live sandboxed session, `git commit` in a worktree and a write to `.git/config` were refused, and `solo operation commit` succeeded.

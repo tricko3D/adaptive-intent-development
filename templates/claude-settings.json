@@ -18,7 +18,9 @@
     "allowUnsandboxedCommands": false,
     "excludedCommands": [
       "solo operation assign *",
-      "solo operation integrate *"
+      "solo operation commit *",
+      "solo operation integrate *",
+      "solo operation base *"
     ],
     "filesystem": {
       "denyWrite": [

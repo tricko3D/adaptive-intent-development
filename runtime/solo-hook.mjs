@@ -312,7 +312,7 @@ function postToolUse() {
   const command = String(input.tool_input?.command ?? '');
   try {
     stampPredictions(root, hookAppend);
-    if (snapshot?.tips && /\bgit\b/.test(command)) {
+    if (snapshot?.tips && /\bgit\b|\boperation\s+commit\b/.test(command)) {
       recordAgentCommits(root, snapshot.tips, { startedAt: snapshot.started_at, session_id: input.session_id ?? null, agent_id: agentId, agent_type: agentType || null, command, write: hookAppend });
     }
   } catch (e) { block(`hook error while recording predictions or agent commits: ${e.message}`); }

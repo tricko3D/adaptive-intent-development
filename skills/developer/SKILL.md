@@ -34,7 +34,7 @@ Escalate to your Tech Lead: a missing or wrong seam (a strategy amendment), a re
 
 ## Evidence and completion
 
-You are done when the slice's acceptance criteria hold on the current revision, every required check ran through `solo-check record` and passed, the `tdd` evidence is recorded, your work is committed, and `solo-check validate` passes. Never claim done on a compile, a manual run or a self-review.
+You are done when the slice's acceptance criteria hold on the current revision, every required check ran through `solo-check record` and passed, the `tdd` evidence is recorded, your work is committed (in an operation worktree, with `solo operation commit --item <ID> --message <text>` as a command of its own), and `solo-check validate` passes. Never claim done on a compile, a manual run or a self-review.
 
 ## Procedure
 
