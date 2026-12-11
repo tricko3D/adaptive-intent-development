@@ -8,7 +8,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SOLO_VERSION, docRevision, fileRevision, parseYaml, syncGitHubIssues, validateProject } from '../runtime/solo-lib.mjs';
+import {
+  SOLO_VERSION, BASE_CLAUDE_SETTINGS, TRACKER_TEMPLATE_VERSION, soloClaudeSettings, docRevision, fileRevision, isTrackerWrite, mergeClaudeSettings, parseYaml,
+  syncGitHubIssues, trackerSandboxExclusions, validateProject,
+} from '../runtime/solo-lib.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECK = join(repo, 'runtime', 'solo-check.mjs');
@@ -432,7 +435,7 @@ describe('issue tracker and domain context', () => {
   });
 });
 
-const GITHUB_TRACKER = '# Issue tracker: GitHub\n\nTracker: github\nRepository: acme/shop\nFiling: autonomous\n';
+const GITHUB_TRACKER = '# Issue tracker: GitHub\n\nTracker: github\nRepository: acme/shop\nFiling: autonomous\nTemplate version: 2\n';
 const ghIssue = (overrides) => ({
   number: 7, title: 'Export drops the header row', state: 'OPEN', stateReason: '', labels: [{ name: 'solo:defect' }, { name: 'priority' }],
   assignees: [], comments: [], url: 'https://github.com/acme/shop/issues/7', blockedBy: { nodes: [], totalCount: 0 }, parent: null,
@@ -460,7 +463,7 @@ describe('GitHub issues mirrored locally', () => {
     const res = syncGitHubIssues(root, { runGh });
     assert.deepEqual(res.written, [7]);
     assert.deepEqual(calls.map((a) => [a[0], a[1], a[a.indexOf('--repo') + 1], a[a.indexOf('--label') + 1]]),
-      ['defect', 'gap', 'decision', 'follow-up', 'harness'].map((t) => ['issue', 'list', 'acme/shop', `solo:${t}`]));
+      ['defect', 'gap', 'decision', 'follow-up', 'harness', 'feature'].map((t) => ['issue', 'list', 'acme/shop', `solo:${t}`]));
     assert.equal(mirror(root, 7), `# #7: Export drops the header row
 
 Status: in-progress
@@ -536,6 +539,314 @@ No header row.
     const r = cli(root, 'sync-issues');
     assert.equal(r.status, 3);
     assert.match(r.stderr, /must say "Tracker: github"/);
+  });
+});
+
+const FEATURE_ISSUE = (id, { status = 'open', feature = 'F-001', parent = 'none', approval = 'none', resolution = '', description = 'Anyone with a workspace can export its rows as a CSV file from File > Export and open it in a spreadsheet.', records } = {}) => `# ${id}: Export data
+
+Status: ${status}
+Type: feature
+Feature: ${feature}
+Requirements: none
+Blocked by: none
+Parent: ${parent}
+Source: refine
+Approval: ${approval}
+
+## Description
+${description}
+
+## Feature records
+${records ?? `- Planned Feature Spec: \`.features/${feature}/planned.md\`\n- Verified Feature Spec: \`.features/${feature}/verified.md\`\n- Feature map: \`.features/index.md\`, row ${feature}`}
+
+## Comments
+
+## Resolution
+${resolution}
+`;
+
+const withFeatureIssues = (root, cells) => {
+  const index = join(root, '.features/index.md');
+  let text = readFileSync(index, 'utf8')
+    .replace('| Interop tool IDs | Dependencies |\n|---|---|---|---|---|---|---|---|', '| Interop tool IDs | Dependencies | Feature issues |\n|---|---|---|---|---|---|---|---|---|');
+  for (const [featureId, value] of Object.entries(cells)) text = text.replace(new RegExp(`^(\\| ${featureId} \\|.*\\|)$`, 'm'), `$1 ${value} |`);
+  writeFileSync(index, text);
+};
+
+describe('feature issues', () => {
+  const warnings = (root) => validateProject(root).warnings.map((w) => `${w.file}: ${w.message}`);
+  const linkedFeatureIssue = (issue = FEATURE_ISSUE('I-0001')) => {
+    const root = localTracker();
+    write(root, { '.agent-dev/issues/I-0001-export-data.md': issue });
+    withFeatureIssues(root, { 'F-001': 'I-0001' });
+    return root;
+  };
+
+  test('a feature issue built from the template, linked from the feature map, validates', () => {
+    const fromTemplate = readFileSync(join(repo, 'templates/feature-issue.md'), 'utf8')
+      .replace('# I-0001: <the feature\'s user-facing name, in the glossary\'s vocabulary>', '# I-0001: Export data')
+      .replace(/^Status: .*$/m, 'Status: open')
+      .replace(/^(Feature): .*$/m, '$1: F-001')
+      .replace(/^(Requirements|Blocked by|Parent|Approval): .*$/gm, '$1: none')
+      .replace(/^Source: .*$/m, 'Source: refine')
+      .replace(/^<What the feature does[^\n]*$/m, 'Export rows as a CSV file from File > Export.')
+      .replaceAll('<feature ID>', 'F-001')
+      .replace(/^<Append dated entries[^\n]*$/m, '')
+      .replace(/^<Required once Status[^\n]*$/m, '');
+    const root = linkedFeatureIssue(fromTemplate);
+    assert.deepEqual(messages(root), []);
+    assert.deepEqual(warnings(root), []);
+  });
+
+  test('a project without feature issues or the Feature issues column stays valid', () => {
+    const root = localTracker();
+    assert.deepEqual(messages(root), []);
+    withFeatureIssues(root, { 'F-001': '-' });
+    assert.deepEqual(messages(root), []);
+    assert.deepEqual(warnings(root), []);
+  });
+
+  test('linking a feature issue to an approved spec needs no new approval', () => {
+    const root = linkedFeatureIssue();
+    const planned = join(root, '.features/F-001/planned.md');
+    const out = cli(root, 'approve', '--kind', 'pfs', '--target', 'F-001', '--by', 'tester', '--json');
+    assert.equal(out.status, 0, out.stderr);
+    const { id, revision } = JSON.parse(out.stdout);
+    setHeader(planned, 'approved', revision, id);
+    const approvedSpec = readFileSync(planned, 'utf8');
+    write(root, { '.agent-dev/issues/I-0002-export-data-scheduling.md': FEATURE_ISSUE('I-0002', { parent: 'I-0001' }) });
+    const index = join(root, '.features/index.md');
+    writeFileSync(index, readFileSync(index, 'utf8').replace('| I-0001 |', '| I-0001, I-0002 |'));
+    assert.equal(readFileSync(planned, 'utf8'), approvedSpec);
+    assert.deepEqual(messages(root), []);
+  });
+
+  test('a feature issue describes its feature and names its records', () => {
+    const root = localTracker();
+    write(root, {
+      '.features/F-002/planned.md': PLANNED().replaceAll('F-001', 'F-002'),
+      '.agent-dev/issues/I-0001-a.md': FEATURE_ISSUE('I-0001', { feature: 'none' }),
+      '.agent-dev/issues/I-0002-b.md': FEATURE_ISSUE('I-0002', { description: '<What the feature does and for whom>' }),
+      '.agent-dev/issues/I-0003-c.md': FEATURE_ISSUE('I-0003').replace(/## Feature records[\s\S]*?\n\n/, ''),
+      '.agent-dev/issues/I-0004-d.md': FEATURE_ISSUE('I-0004', { records: '- `.features/F-001/verified.md`' }),
+      '.agent-dev/issues/I-0005-e.md': FEATURE_ISSUE('I-0005', { records: '- `.features/index.md`\n- `.features/F-001/planned.md`\n- `.features/F-002/planned.md`\n- `.features/F-001/notes.md`' }),
+    });
+    const index = join(root, '.features/index.md');
+    writeFileSync(index, `${readFileSync(index, 'utf8').trimEnd()}\n| F-002 | Import data | File menu, Import | [planned](F-002/planned.md) | - | - | - | - |\n`);
+    const errs = messages(root).join('\n');
+    for (const re of [/I-0001: a feature issue names the feature it describes/, /I-0002: a feature issue needs a "## Description"/,
+      /I-0003: a feature issue needs a "## Feature records" section/, /I-0004: "## Feature records" must name .features\/index.md/,
+      /I-0004: "## Feature records" must name .features\/F-001\/planned.md/, /I-0005: "## Feature records" names .features\/F-002\/planned.md, which belongs to another feature/,
+      /I-0005: "## Feature records" names .features\/F-001\/notes.md, which does not exist/]) {
+      assert.match(errs, re);
+    }
+  });
+
+  test('a feature issue holds no verification state; comments may', () => {
+    const state = {
+      'an evidence section': '\n## Evidence\n.agent-dev/evidence/r1/trace.txt\n',
+      'an acceptance checklist': '\n- [x] F-001.R1 exports a CSV\n- [ ] F-001.R2 keeps the header\n',
+      'a requirement status table': '\n| Requirement ID | Status |\n|---|---|\n| F-001.R1 | verified |\n',
+      'an evidence table': '\n| Journey | Tested revision |\n|---|---|\n| Export | abc123 |\n',
+    };
+    for (const [name, extra] of Object.entries(state)) {
+      const root = linkedFeatureIssue(FEATURE_ISSUE('I-0001').replace('\n## Feature records', `${extra}\n## Feature records`));
+      assert.match(messages(root).join('\n'), /I-0001: a feature issue describes the feature and holds no verification state/, name);
+    }
+    const root = linkedFeatureIssue(FEATURE_ISSUE('I-0001').replace('## Comments\n', '## Comments\n\n2026-12-10 developer: still to do\n- [ ] announce it\n'));
+    assert.deepEqual(messages(root), []);
+  });
+
+  test('the feature map lists only feature issues of its own feature, and every feature issue is listed', () => {
+    const root = localTracker();
+    write(root, {
+      '.agent-dev/issues/I-0001-export-data.md': FEATURE_ISSUE('I-0001'),
+      '.agent-dev/issues/I-0002-export-header.md': ISSUE('I-0002'),
+      '.agent-dev/issues/I-0003-export-data-scheduling.md': FEATURE_ISSUE('I-0003'),
+    });
+    withFeatureIssues(root, { 'F-001': 'I-0002, I-0404' });
+    const errs = messages(root).join('\n');
+    assert.match(errs, /F-001: Feature issues lists I-0002, a defect issue; list only feature issues there/);
+    assert.match(errs, /F-001: Feature issues cites I-0404, which has no file/);
+    const ws = warnings(root).join('\n');
+    assert.match(ws, /F-001: feature issue I-0001 is not listed in the "Feature issues" column/);
+    assert.match(ws, /F-001: feature issue I-0003 is not listed/);
+
+    write(root, { '.features/F-002/planned.md': PLANNED().replaceAll('F-001', 'F-002') });
+    const index = join(root, '.features/index.md');
+    writeFileSync(index, `${readFileSync(index, 'utf8').replace('| I-0002, I-0404 |', '| I-0001 |').trimEnd()}\n| F-002 | Import data | File menu, Import | [planned](F-002/planned.md) | - | - | - | - | I-0003 |\n`);
+    assert.match(messages(root).join('\n'), /F-002: Feature issues lists I-0003, which describes F-001/);
+  });
+
+  test('the PFS Issues line never cites a feature issue', () => {
+    const root = linkedFeatureIssue();
+    write(root, { '.agent-dev/issues/I-0002-export-header.md': ISSUE('I-0002') });
+    writeFileSync(join(root, '.features/F-001/planned.md'), PLANNED('draft', 'Issues: I-0002, I-0001\n'));
+    const errs = messages(root);
+    assert.equal(errs.length, 1, errs.join('\n'));
+    assert.match(errs[0], /planned.md: Issues cites feature issue I-0001; the Issues line lists the issues this feature resolves/);
+  });
+
+  test('a feature issue closes only when the developer says the feature has shipped', () => {
+    const root = linkedFeatureIssue(FEATURE_ISSUE('I-0001', { status: 'resolved', resolution: 'Shipped in v1.4 (abc123).' }));
+    assert.match(messages(root).join('\n'), /I-0001: a shipped feature issue is a developer decision and must cite exactly one approval record \(kind decision, target I-0001\)/);
+    const shipped = grantDecision(root, 'I-0001');
+    write(root, { '.agent-dev/issues/I-0001-export-data.md': FEATURE_ISSUE('I-0001', { status: 'resolved', resolution: 'Shipped in v1.4 (abc123).', approval: shipped }) });
+    assert.deepEqual(messages(root), []);
+  });
+
+  test('gaps, defects and parts of a feature may sit under its feature issue', () => {
+    const root = linkedFeatureIssue();
+    const child = (id, parent, feature = 'F-001') => ISSUE(id, { feature, requirements: feature === 'F-001' ? 'F-001.R1' : 'none' })
+      .replace('Blocked by: none\n', `Blocked by: none\nParent: ${parent}\n`);
+    write(root, {
+      '.agent-dev/issues/I-0002-a.md': child('I-0002', 'I-0001'),
+      '.agent-dev/issues/I-0003-b.md': child('I-0003', 'I-0404'),
+      '.agent-dev/issues/I-0004-c.md': child('I-0004', 'I-0004'),
+      '.agent-dev/issues/I-0005-d.md': child('I-0005', 'I-0001', 'none'),
+    });
+    const errs = messages(root).join('\n');
+    assert.doesNotMatch(errs, /I-0002/);
+    assert.match(errs, /I-0003: Parent names I-0404, which has no file/);
+    assert.match(errs, /I-0004: an issue cannot be its own parent/);
+    assert.match(errs, /I-0005: parent I-0001 is the feature issue for F-001, so Feature must be F-001/);
+  });
+
+  test('GitHub feature issues are mirrored with their sub-issues and checked against the feature map', () => {
+    const root = baseline();
+    write(root, { '.agent-dev/issue-tracker.md': GITHUB_TRACKER });
+    const body = FEATURE_ISSUE('#2').replace(/^# .*\n\n/, '').replace(/^(Status|Type|Parent): .*\n/gm, '');
+    syncGitHubIssues(root, ghOnly({
+      'solo:feature': [ghIssue({ number: 2, title: 'Export data', labels: [{ name: 'solo:feature' }], body })],
+      'solo:gap': [ghIssue({ number: 3, labels: [{ name: 'solo:gap' }], parent: { number: 2, state: 'OPEN' } })],
+    }));
+    const mirrored = readFileSync(join(root, '.agent-dev/issues/GH-2.md'), 'utf8');
+    assert.match(mirrored, /^Type: feature$/m);
+    assert.match(mirrored, /## Feature records\n- Planned Feature Spec: `.features\/F-001\/planned.md`/);
+    assert.match(readFileSync(join(root, '.agent-dev/issues/GH-3.md'), 'utf8'), /^Parent: #2$/m);
+    assert.deepEqual(messages(root), []);
+    assert.match(validateProject(root).warnings.map((w) => w.message).join('\n'), /F-001: feature issue #2 is not listed/);
+
+    withFeatureIssues(root, { 'F-001': '#2' });
+    assert.deepEqual(validateProject(root).warnings, []);
+
+    writeFileSync(join(root, '.features/index.md'), readFileSync(join(root, '.features/index.md'), 'utf8').replace('| #2 |', '| #3 |'));
+    assert.match(messages(root).join('\n'), /F-001: Feature issues lists #3, a gap issue/);
+  });
+});
+
+describe('Claude Code settings for the sandbox', () => {
+  const covers = (patterns, command) => patterns.some((p) => command === p.slice(0, -2) || command.startsWith(p.slice(0, -1)));
+  const prescribed = (template, cli) => [...readFileSync(join(repo, 'templates', template), 'utf8').matchAll(new RegExp(`\`(${cli} [^\`]+)\``, 'g'))].map((m) => m[1]);
+
+  test('the base settings are the template, and no tracker CLI leaves the sandbox without a remote tracker', () => {
+    assert.deepEqual(JSON.parse(readFileSync(join(repo, 'templates/claude-settings.json'), 'utf8')), BASE_CLAUDE_SETTINGS);
+    for (const tracker of [null, 'local', 'other']) assert.deepEqual(soloClaudeSettings({ tracker, filing: 'autonomous' }), BASE_CLAUDE_SETTINGS);
+    assert.deepEqual(soloClaudeSettings({ localServers: true }).sandbox.network, { allowLocalBinding: true });
+    assert.equal('enableWeakerNetworkIsolation' in soloClaudeSettings({ tracker: 'github', filing: 'autonomous', localServers: true }).sandbox, false);
+  });
+
+  test('autonomous filing lets out every tracker command the tracker file prescribes, and a portable sync-issues', () => {
+    const github = trackerSandboxExclusions('github', 'autonomous');
+    for (const c of prescribed('issue-tracker-github.md', 'gh')) assert.ok(covers(github, c), `not excluded: ${c}`);
+    assert.ok(covers(github, 'solo sync-issues') && covers(github, 'solo sync-issues --json'));
+    assert.ok(github.every((p) => /^(gh|solo) [a-z -]+ \*$/.test(p)), `machine-specific or unanchored entry in ${github}`);
+    const gitlab = trackerSandboxExclusions('gitlab', 'autonomous');
+    for (const c of prescribed('issue-tracker-gitlab.md', 'glab')) assert.ok(covers(gitlab, c), `not excluded: ${c}`);
+    assert.ok(!gitlab.some((p) => p.startsWith('solo ')));
+  });
+
+  test('tracker commands are written as standalone calls with no piped input', () => {
+    for (const template of ['issue-tracker-github.md', 'issue-tracker-gitlab.md']) {
+      const text = readFileSync(join(repo, 'templates', template), 'utf8');
+      assert.doesNotMatch(text, /--(body|description)-file -/, template);
+      for (const c of [...prescribed(template, 'gh'), ...prescribed(template, 'glab')]) assert.doesNotMatch(c, /[|;]|&&|\$\(|(^|\s)\d*[<>]{1,2}(\s|$)/, c);
+    }
+  });
+
+  test('draft-only filing lets out only reads, and the hook blocks every write autonomous filing would let out', () => {
+    for (const tracker of ['github', 'gitlab']) {
+      const draft = trackerSandboxExclusions(tracker, 'draft-only');
+      const auto = trackerSandboxExclusions(tracker, 'autonomous');
+      assert.ok(draft.length && draft.every((p) => !isTrackerWrite(p.slice(0, -2))), `${tracker}: ${draft}`);
+      const writesOnlyWhenAutonomous = auto.filter((p) => !draft.includes(p));
+      assert.ok(writesOnlyWhenAutonomous.length);
+      for (const p of writesOnlyWhenAutonomous) assert.ok(isTrackerWrite(p.slice(0, -2)), `${p} would escape the sandbox but the hook does not treat it as a write`);
+    }
+    const root = baseline();
+    write(root, { '.agent-dev/issue-tracker.md': GITHUB_TRACKER.replace('Filing: autonomous', 'Filing: draft-only') });
+    const autonomousOnly = trackerSandboxExclusions('github', 'autonomous').filter((p) => !trackerSandboxExclusions('github', 'draft-only').includes(p));
+    for (const [k, p] of autonomousOnly.entries()) {
+      const command = `${p.slice(0, -2)} 7 --repo acme/shop`;
+      assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: `s${k}`, tool_input: { command } }).status, 2, command);
+    }
+  });
+
+  test('merging keeps existing keys and entries, adds what is missing, and reports replaced values', () => {
+    const existing = {
+      model: 'opus',
+      permissions: { allow: ['Bash(npm test)'], deny: ['Edit(/.agent-dev/approvals.jsonl)', 'Read(.env)'] },
+      sandbox: { enabled: false, enableWeakerNetworkIsolation: true, excludedCommands: ['docker *', 'gh issue list *'], filesystem: { denyRead: ['~/secrets'] } },
+    };
+    const required = soloClaudeSettings({ tracker: 'github', filing: 'autonomous', localServers: true });
+    const { settings, changed } = mergeClaudeSettings(existing, required);
+    assert.equal(settings.model, 'opus');
+    assert.deepEqual(settings.permissions.allow, ['Bash(npm test)']);
+    assert.deepEqual(settings.permissions.deny, ['Edit(/.agent-dev/approvals.jsonl)', 'Read(.env)', 'Edit(/.agent-dev/approval-uses.jsonl)']);
+    assert.equal(settings.sandbox.enabled, true);
+    assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
+    assert.equal(settings.sandbox.enableWeakerNetworkIsolation, true);
+    assert.deepEqual(settings.sandbox.excludedCommands.slice(0, 2), ['docker *', 'gh issue list *']);
+    assert.equal(settings.sandbox.excludedCommands.filter((c) => c === 'gh issue list *').length, 1);
+    assert.ok(settings.sandbox.excludedCommands.includes('solo sync-issues *'));
+    assert.deepEqual(settings.sandbox.filesystem, { denyRead: ['~/secrets'], denyWrite: ['.agent-dev/approvals.jsonl', '.agent-dev/approval-uses.jsonl'] });
+    assert.deepEqual(settings.sandbox.network, { allowLocalBinding: true });
+    assert.deepEqual(changed, [{ key: 'sandbox.enabled', from: false, to: true }]);
+    assert.deepEqual(existing.sandbox.excludedCommands, ['docker *', 'gh issue list *']);
+
+    const again = mergeClaudeSettings(settings, required);
+    assert.deepEqual(again, { settings, changed: [] });
+    assert.throws(() => mergeClaudeSettings([], required), /must hold a JSON object/);
+  });
+
+  test('solo claude-settings prints the project settings merged with what its tracker needs, and writes nothing', () => {
+    const root = baseline();
+    write(root, {
+      '.agent-dev/issue-tracker.md': GITHUB_TRACKER,
+      '.claude/settings.json': JSON.stringify({ sandbox: { enabled: false, excludedCommands: ['node /Users/someone/solo-check.mjs sync-issues'] } }),
+    });
+    const before = readFileSync(join(root, '.claude/settings.json'), 'utf8');
+    const r = solo(root, 'claude-settings', '--local-servers');
+    assert.equal(r.status, 0, r.stderr);
+    const printed = JSON.parse(r.stdout);
+    assert.ok(printed.sandbox.excludedCommands.includes('gh issue create *'));
+    assert.ok(printed.sandbox.excludedCommands.includes('node /Users/someone/solo-check.mjs sync-issues'));
+    assert.equal(printed.sandbox.network.allowLocalBinding, true);
+    assert.match(r.stderr, /replaces sandbox.enabled: false -> true/);
+    assert.equal(readFileSync(join(root, '.claude/settings.json'), 'utf8'), before);
+
+    const json = JSON.parse(solo(root, 'claude-settings', '--json').stdout);
+    assert.equal(json.file, '.claude/settings.json');
+    assert.equal(json.settings.sandbox.network, undefined);
+
+    write(root, { '.claude/settings.json': '{ nope' });
+    const bad = solo(root, 'claude-settings');
+    assert.equal(bad.status, 3);
+    assert.match(bad.stderr, /not valid JSON/);
+  });
+
+  test('validate warns when the tracker file was written from an older template', () => {
+    const tracker = (header) => { const root = baseline(); write(root, { '.agent-dev/issue-tracker.md': header }); return validateProject(root); };
+    const current = tracker(GITHUB_TRACKER);
+    assert.deepEqual([current.errors, current.warnings], [[], []]);
+    for (const header of [GITHUB_TRACKER.replace(/Template version: .*\n/, ''), GITHUB_TRACKER.replace(/Template version: .*/, `Template version: ${TRACKER_TEMPLATE_VERSION - 1}`)]) {
+      const res = tracker(header);
+      assert.deepEqual(res.errors, []);
+      assert.match(res.warnings.map((w) => w.message).join('\n'), new RegExp(`issue-tracker template version .* the current one is ${TRACKER_TEMPLATE_VERSION}`));
+    }
+    for (const template of ['issue-tracker-github.md', 'issue-tracker-gitlab.md', 'issue-tracker-local.md']) {
+      assert.match(readFileSync(join(repo, 'templates', template), 'utf8'), new RegExp(`^Template version: ${TRACKER_TEMPLATE_VERSION}$`, 'm'));
+    }
   });
 });
 

@@ -5,7 +5,8 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SOLO_VERSION, MIN_NODE_MAJOR, parseYaml } from '../runtime/solo-lib.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { SOLO_VERSION, BASE_CLAUDE_SETTINGS, MIN_NODE_MAJOR, TRACKER_TEMPLATE_VERSION, parseYaml } from '../runtime/solo-lib.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
@@ -15,7 +16,7 @@ const check = process.argv.includes('--check');
 const common = {
   references: ['contract.md', 'adaptive-harness.md'],
   assets: ['friction.csv', 'run-metrics.json', 'harness-mechanisms.yaml', 'task-execution-profile.yaml',
-    'approval-record.json', 'run-event.json', 'architecture-rules.yaml', 'claude-settings.json', 'issue.md'],
+    'approval-record.json', 'run-event.json', 'architecture-rules.yaml', 'claude-settings.json', 'issue.md', 'feature-issue.md'],
   scripts: ['solo-lib.mjs', 'solo-check.mjs'],
 };
 
@@ -37,7 +38,7 @@ const skills = {
 
 // Backticked hyphenated words in SKILL.md that are not skill names.
 const notSkills = new Set(['solo-check', 'approval-status', 'long-running', 'timed-out', 'in-progress', 'disable-model-invocation', 'interop-invocation',
-  'interop-permission', 'run-config', 'architecture-rules', 'measured-value', 'review-candidate', 'retired-mechanism', 'draft-only', 'follow-up', 'sync-issues']);
+  'interop-permission', 'run-config', 'architecture-rules', 'measured-value', 'review-candidate', 'retired-mechanism', 'draft-only', 'follow-up', 'sync-issues', 'claude-settings']);
 
 const sources = { assets: 'templates', scripts: 'runtime', references: 'playbook' };
 const errors = [];
@@ -73,6 +74,15 @@ for (const f of readdirSync(join(root, 'templates'))) {
     else if (f.endsWith('.yaml')) parseYaml(text, `templates/${f}`);
     else if (f.endsWith('.csv') && text.trim().split('\n').length !== 1) throw new Error('a CSV template holds only its header line');
   } catch (e) { errors.push(`templates/${f}: ${e.message}`); }
+}
+
+if (!isDeepStrictEqual(JSON.parse(readFileSync(join(root, 'templates/claude-settings.json'), 'utf8')), BASE_CLAUDE_SETTINGS)) {
+  errors.push('templates/claude-settings.json differs from BASE_CLAUDE_SETTINGS in runtime/solo-lib.mjs');
+}
+for (const f of readdirSync(join(root, 'templates')).filter((n) => n.startsWith('issue-tracker-'))) {
+  if (!readFileSync(join(root, 'templates', f), 'utf8').includes(`\nTemplate version: ${TRACKER_TEMPLATE_VERSION}\n`)) {
+    errors.push(`templates/${f}: needs "Template version: ${TRACKER_TEMPLATE_VERSION}" to match TRACKER_TEMPLATE_VERSION in runtime/solo-lib.mjs`);
+  }
 }
 
 // Paths that playbook documents name must exist in the repository.

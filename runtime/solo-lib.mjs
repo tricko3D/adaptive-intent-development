@@ -32,8 +32,13 @@ export const FILING_POLICIES = ['autonomous', 'draft-only'];
 export const DOMAIN_LAYOUTS = ['single-context', 'multi-context'];
 export const ISSUE_STATUS = ['open', 'in-progress', 'blocked', 'resolved', 'wontfix'];
 export const CLOSED_ISSUE_STATUS = ['resolved', 'wontfix'];
-export const ISSUE_TYPES = ['defect', 'gap', 'decision', 'follow-up', 'harness'];
+export const ISSUE_TYPES = ['defect', 'gap', 'decision', 'follow-up', 'harness', 'feature'];
+export const DEVELOPER_RESOLVED_ISSUE_TYPES = ['decision', 'feature'];
+export const FEATURE_ISSUES_COLUMN = 'Feature issues';
 export const ISSUE_FILE_RE = /^(I-\d{4,})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
+export const TRACKER_TEMPLATE_VERSION = 2;
+export const CLAUDE_SETTINGS_FILE = '.claude/settings.json';
+export const SYNC_ISSUES_COMMAND = 'solo sync-issues';
 export const FRICTION_HEADER = 'timestamp,event_id,run_id,feature_id,slice_id,agent_role,stage,event_type,defect_id,attempt,reason,evidence_ref';
 
 export class ParseError extends Error {}
@@ -622,6 +627,7 @@ export function validateProject(root) {
   const featuresDir = join(root, FEATURES_DIR);
   const indexFile = join(featuresDir, 'index.md');
   const indexed = new Set();
+  const featureIssueCells = new Map();
   if (existsSync(indexFile)) {
     const text = read(indexFile);
     const table = findTable(text, 'Feature ID');
@@ -633,6 +639,9 @@ export function validateProject(root) {
         if (indexed.has(id)) err(indexFile, row.line, `duplicate Feature ID ${id}`);
         indexed.add(id);
         for (const c of row.cells) checkRefs(indexFile, row.line, cellRefs(c).filter((r) => r.link), 'link');
+        const featureIssues = cell(table, row, FEATURE_ISSUES_COLUMN);
+        issueCtx.checkIssueRefs(indexFile, row.line, featureIssues, `${id}: ${FEATURE_ISSUES_COLUMN}`);
+        featureIssueCells.set(id, { refs: listField(featureIssues), line: row.line });
         const tools = cell(table, row, 'Interop tool IDs');
         for (const r of cellRefs(tools).filter((x) => !x.link)) {
           if (!manifests.has(r.target)) err(indexFile, row.line, `interop tool "${r.target}" has no manifest in ${STATE_DIR}/interop/`);
@@ -647,6 +656,7 @@ export function validateProject(root) {
   }
 
   const featureRequirements = new Map();
+  const specIssueLines = new Map();
   for (const e of listDir(featuresDir)) {
     if (!e.isDirectory()) continue;
     const id = e.name; const dir = join(featuresDir, id);
@@ -667,7 +677,10 @@ export function validateProject(root) {
         approvalCited(planned, appr?.line ?? null, appr?.value, { kind: 'pfs', target: id, revision }, 'approved Planned Feature Spec');
       }
       const resolves = headerField(text, 'Issues');
-      if (resolves) issueCtx.checkIssueRefs(planned, resolves.line, resolves.value, 'Issues');
+      if (resolves) {
+        issueCtx.checkIssueRefs(planned, resolves.line, resolves.value, 'Issues');
+        specIssueLines.set(id, { abs: planned, line: resolves.line, refs: listField(resolves.value) });
+      }
       const table = findTable(text, 'Requirement ID');
       for (const row of table?.rows ?? []) {
         const rid = stripTicks(cell(table, row, 'Requirement ID'));
@@ -728,6 +741,7 @@ export function validateProject(root) {
   }
 
   validateTrackerAndIssues({ root, err, warn, read, indexed, featureRequirements, approvalCited, issueCtx });
+  validateFeatureIssueLinks({ issueCtx, err, warn, indexFile, featureIssueCells, specIssueLines });
 
   // Run configuration
   const configFile = join(root, STATE_DIR, 'config.yaml');
@@ -915,6 +929,81 @@ export function validateProject(root) {
 const listField = (value) => String(value ?? '').split(/[\s,;]+/).map(stripTicks).filter((t) => !isEmptyCell(t));
 const refList = (value) => (Array.isArray(value) ? value.map(String) : listField(value));
 
+const TRACKER_WRITES = [
+  /\bgh\s+issue\s+(create|comment|close|reopen|edit|delete|lock|unlock|pin|unpin|transfer|develop)\b/,
+  /\bgh\s+label\s+(create|edit|delete|clone)\b/,
+  /\bglab\s+issue\s+(create|note|close|reopen|update|delete|subscribe|unsubscribe)\b/,
+  /\bglab\s+label\s+(create|edit|delete)\b/,
+];
+const API_CALL = /\b(gh|glab)\s+api\b/;
+const API_WRITE = /(-X\s*|--method[=\s]+)(POST|PATCH|PUT|DELETE)\b|\s(-f|-F|--field|--raw-field|--input)\b|\bmutation\b/i;
+
+export const isTrackerWrite = (command) => TRACKER_WRITES.some((re) => re.test(command)) || (API_CALL.test(command) && API_WRITE.test(command));
+
+export const TRACKER_CLI_COMMANDS = {
+  github: ['gh repo view', 'gh label list', 'gh label create', 'gh issue list', 'gh issue view', 'gh issue create', 'gh issue edit', 'gh issue comment', 'gh issue close'],
+  gitlab: ['glab repo view', 'glab label list', 'glab label create', 'glab issue list', 'glab issue view', 'glab issue create', 'glab issue update', 'glab issue note', 'glab issue close'],
+};
+
+/** Commands Claude Code's sandbox must run outside it so the tracker CLI can use the developer's login; writes only under autonomous filing. */
+export function trackerSandboxExclusions(kind, filing) {
+  const commands = (TRACKER_CLI_COMMANDS[kind] ?? []).filter((c) => filing === 'autonomous' || !isTrackerWrite(c));
+  if (kind === 'github') commands.push(SYNC_ISSUES_COMMAND);
+  return commands.map((c) => `${c} *`);
+}
+
+export const BASE_CLAUDE_SETTINGS = {
+  permissions: { deny: ['Edit(/.agent-dev/approvals.jsonl)', 'Edit(/.agent-dev/approval-uses.jsonl)'] },
+  sandbox: {
+    enabled: true,
+    allowUnsandboxedCommands: false,
+    filesystem: { denyWrite: ['.agent-dev/approvals.jsonl', '.agent-dev/approval-uses.jsonl'] },
+  },
+};
+
+/** The Claude Code settings a SoloFactory project needs, given its tracker, filing policy and whether verification runs local servers. */
+export function soloClaudeSettings({ tracker = null, filing = null, localServers = false } = {}) {
+  const settings = structuredClone(BASE_CLAUDE_SETTINGS);
+  const excluded = trackerSandboxExclusions(tracker, filing);
+  if (excluded.length) settings.sandbox.excludedCommands = excluded;
+  if (localServers) settings.sandbox.network = { allowLocalBinding: true };
+  return settings;
+}
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Merge `required` into `existing` settings: keeps every existing key, appends missing list entries,
+ * and sets required scalars, reporting each existing value it replaced.
+ */
+export function mergeClaudeSettings(existing, required) {
+  const changed = [];
+  const merge = (have, want, path) => {
+    const out = { ...have };
+    for (const [k, v] of Object.entries(want)) {
+      const at = path ? `${path}.${k}` : k;
+      if (!(k in out)) out[k] = structuredClone(v);
+      else if (Array.isArray(v) && Array.isArray(out[k])) out[k] = [...out[k], ...v.filter((x) => !out[k].includes(x))];
+      else if (isPlainObject(v) && isPlainObject(out[k])) out[k] = merge(out[k], v, at);
+      else if (JSON.stringify(out[k]) !== JSON.stringify(v)) { changed.push({ key: at, from: out[k], to: v }); out[k] = structuredClone(v); }
+    }
+    return out;
+  };
+  if (!isPlainObject(existing)) throw new ParseError(`${CLAUDE_SETTINGS_FILE} must hold a JSON object`);
+  return { settings: merge(existing, required, ''), changed };
+}
+
+export function projectClaudeSettings(root, { localServers = false } = {}) {
+  const tracker = readIssueTracker(root);
+  const required = soloClaudeSettings({ tracker: tracker.kind?.value ?? null, filing: tracker.filing?.value ?? null, localServers });
+  const file = join(root, CLAUDE_SETTINGS_FILE);
+  let existing = {};
+  if (existsSync(file)) {
+    try { existing = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new ParseError(`${CLAUDE_SETTINGS_FILE} is not valid JSON: ${e.message}`); }
+  }
+  return { file: CLAUDE_SETTINGS_FILE, exists: existsSync(file), ...mergeClaudeSettings(existing, required) };
+}
+
 export function readIssueTracker(root) {
   const file = join(root, STATE_DIR, 'issue-tracker.md');
   if (!existsSync(file)) return { file, exists: false };
@@ -922,6 +1011,7 @@ export function readIssueTracker(root) {
   return {
     file, exists: true,
     kind: headerField(text, 'Tracker'), filing: headerField(text, 'Filing'), repository: headerField(text, 'Repository'),
+    templateVersion: headerField(text, 'Template version'),
   };
 }
 
@@ -972,6 +1062,11 @@ function validateTrackerAndIssues({ root, err, warn, read, indexed, featureRequi
     else if (kind === 'local' && filing.value !== 'autonomous') err(file, filing.line, 'a local tracker is part of the repository, so Filing must be autonomous');
     if (REMOTE_TRACKERS.includes(kind) && (!repository || !/^[^\s/<>]+(?:\/[^\s/<>]+)+$/.test(repository.value))) {
       err(file, repository?.line ?? null, `a ${kind} tracker needs Repository: <owner/name>, so issues never go to a fork's upstream`);
+    }
+    const version = Number(tracker.templateVersion?.value);
+    if (!(Number.isInteger(version) && version >= TRACKER_TEMPLATE_VERSION)) {
+      warn(file, tracker.templateVersion?.line ?? null, `written from issue-tracker template version ${tracker.templateVersion?.value || 'none'}, but the current one is ${TRACKER_TEMPLATE_VERSION}; `
+        + 'run setup again, or compare it with the current template, to pick up the new conventions');
     }
   }
 
@@ -1031,10 +1126,100 @@ function validateTrackerAndIssues({ root, err, warn, read, indexed, featureRequi
       const resolution = sectionBody(text, 'Resolution');
       if (!resolution || /^<.*>$/s.test(resolution)) err(abs, st.line, `${id}: a ${status} issue needs a "## Resolution" section saying what changed and the evidence, or who decided`);
     }
-    if (status === 'wontfix' || (status === 'resolved' && type?.value === 'decision')) {
+    if (status === 'wontfix' || (status === 'resolved' && DEVELOPER_RESOLVED_ISSUE_TYPES.includes(type?.value))) {
       const approval = field('Approval');
-      approvalCited(abs, approval?.line ?? st.line, approval?.value, { kind: 'decision', target: id }, `${id}: a ${status === 'wontfix' ? 'wontfix' : 'resolved decision'} issue is a developer decision and`);
+      const what = status === 'wontfix' ? 'wontfix' : { decision: 'resolved decision', feature: 'shipped feature' }[type.value];
+      approvalCited(abs, approval?.line ?? st.line, approval?.value, { kind: 'decision', target: id }, `${id}: a ${what} issue is a developer decision and`);
     }
+
+    const parent = field('Parent');
+    for (const p of listField(parent?.value)) {
+      if (p === id) err(abs, parent.line, `${id}: an issue cannot be its own parent`);
+      else if (local.issues.has(p)) {
+        const parentIssue = local.issues.get(p);
+        const parentFeature = featureOf(parentIssue);
+        if (parentIssue.type === 'feature' && parentFeature && featureId !== parentFeature) {
+          err(abs, parent.line, `${id}: parent ${p} is the feature issue for ${parentFeature}, so Feature must be ${parentFeature}`);
+        }
+      } else if (mirror && /^#\d+$/.test(p)) warn(abs, parent.line, `${id}: parent ${p} is not in the mirror; give it a solo:<type> label and sync`);
+      else err(abs, parent.line, `${id}: Parent names ${p}, which has no file in ${STATE_DIR}/issues/`);
+    }
+
+    if (type?.value === 'feature') validateFeatureIssue({ root, err, id, abs, text, featureId, feature });
+  }
+}
+
+const featureOf = (issue) => {
+  const value = issue.field('Feature')?.value;
+  return value && !isEmptyCell(value) ? stripTicks(value) : null;
+};
+
+const FEATURE_RECORD_PATH_RE = /(?:^|[\s`(<])(\.features\/[^\s`)>#]+)/g;
+const TASK_LIST_RE = /^\s*(?:[-*+]|\d+\.)\s+\[[ xX]\]/m;
+const VERIFICATION_TABLE_HEADERS = ['tested revision', 'evidence reference', 'evidence'];
+
+function issueDescriptionPart(text) {
+  const L = splitLines(text);
+  const end = L.findIndex((l) => /^## (Comments|Resolution)\s*$/.test(l));
+  return (end < 0 ? L : L.slice(0, end)).join('\n');
+}
+
+function validateFeatureIssue({ root, err, id, abs, text, featureId, feature }) {
+  if (!featureId) {
+    err(abs, feature?.line ?? null, `${id}: a feature issue names the feature it describes on its Feature line`);
+    return;
+  }
+  const authored = issueDescriptionPart(text);
+  const description = sectionBody(authored, 'Description');
+  if (!description || /^<.*>$/s.test(description)) err(abs, null, `${id}: a feature issue needs a "## Description" of the feature as its users see it`);
+
+  const records = sectionBody(authored, 'Feature records');
+  if (records === null) err(abs, null, `${id}: a feature issue needs a "## Feature records" section naming ${FEATURES_DIR}/index.md and ${FEATURES_DIR}/${featureId}/planned.md`);
+  else {
+    const named = [...records.matchAll(FEATURE_RECORD_PATH_RE)].map((m) => m[1].replace(/[.,;:]+$/, ''));
+    const required = [`${FEATURES_DIR}/index.md`];
+    if (existsSync(join(root, FEATURES_DIR, featureId, 'planned.md'))) required.push(`${FEATURES_DIR}/${featureId}/planned.md`);
+    for (const r of required) if (!named.includes(r)) err(abs, null, `${id}: "## Feature records" must name ${r}`);
+    for (const p of named) {
+      if (!existsSync(join(root, p))) err(abs, null, `${id}: "## Feature records" names ${p}, which does not exist`);
+      else if (/^\.features\/[^/]+\//.test(p) && !p.startsWith(`${FEATURES_DIR}/${featureId}/`)) err(abs, null, `${id}: "## Feature records" names ${p}, which belongs to another feature`);
+    }
+  }
+
+  const verificationState = [];
+  if (sectionBody(authored, 'Evidence') !== null) verificationState.push('an "## Evidence" section');
+  if (TASK_LIST_RE.test(authored)) verificationState.push('a checklist');
+  const tables = markdownTables(authored).filter((t) => t.headers.some((h) => VERIFICATION_TABLE_HEADERS.includes(h))
+    || (t.headers.includes('requirement id') && t.headers.includes('status')));
+  if (tables.length) verificationState.push('a table of requirement statuses or evidence');
+  if (verificationState.length) {
+    err(abs, null, `${id}: a feature issue describes the feature and holds no verification state, but it has ${verificationState.join(', ')}; `
+      + `verification and acceptance live in ${FEATURES_DIR}/${featureId}/verified.md and the run records`);
+  }
+}
+
+function validateFeatureIssueLinks({ issueCtx, err, warn, indexFile, featureIssueCells, specIssueLines }) {
+  const { local } = issueCtx;
+  const listed = new Map();
+  for (const [featureId, { refs, line }] of featureIssueCells) {
+    for (const ref of refs) {
+      listed.set(ref, [...(listed.get(ref) ?? []), featureId]);
+      const issue = local.issues.get(ref);
+      if (!issue) continue;
+      if (issue.type !== 'feature') err(indexFile, line, `${featureId}: ${FEATURE_ISSUES_COLUMN} lists ${ref}, a ${issue.type ?? 'untyped'} issue; list only feature issues there, and cite other issues on the PFS Issues line`);
+      else if (featureOf(issue) !== featureId) err(indexFile, line, `${featureId}: ${FEATURE_ISSUES_COLUMN} lists ${ref}, which describes ${featureOf(issue) ?? 'no feature'}`);
+    }
+  }
+  for (const { abs, line, refs } of specIssueLines.values()) {
+    for (const ref of refs) {
+      const issue = local.issues.get(ref);
+      if (issue?.type === 'feature') err(abs, line, `Issues cites feature issue ${ref}; the Issues line lists the issues this feature resolves, and feature issues are linked from the "${FEATURE_ISSUES_COLUMN}" column of ${FEATURES_DIR}/index.md`);
+    }
+  }
+  for (const issue of local.issues.values()) {
+    const featureId = issue.type === 'feature' ? featureOf(issue) : null;
+    if (!featureId || !featureIssueCells.has(featureId) || (listed.get(issue.id) ?? []).includes(featureId)) continue;
+    warn(indexFile, featureIssueCells.get(featureId).line, `${featureId}: feature issue ${issue.id} is not listed in the "${FEATURE_ISSUES_COLUMN}" column`);
   }
 }
 

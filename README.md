@@ -57,7 +57,7 @@ Setup records where the project tracks issues, whether agents may file them, and
 
 | Skill | Invoked by | Responsibility |
 |---|---|---|
-| `setup` | You | Configure the issue tracker, filing authority and domain docs. |
+| `setup` | You | Configure the issue tracker, filing authority and domain docs, and offer issues for features that already exist. |
 | `refine` | You | Resolve intent, decisions, authority and task execution profiles. |
 | `refine-verification` | You | Establish verification strategy and proof requirements. |
 | `build` | You | Implement and verify approved scope. |
@@ -76,17 +76,19 @@ The "You" restriction relies on `disable-model-invocation`, which not every agen
 
 `/setup` picks the issue tracker. Skills file defects, unrepaired findings, verification gaps, deferred decisions and harness proposals there, and read the open issues before refining or building.
 
-- **GitHub** is the source of truth for its issues. Agents use `gh` with labels (`solo:defect`, `solo:gap`, `solo:decision`, `solo:follow-up`, `solo:harness`), native blocking and sub-issues. `solo sync-issues` mirrors every labelled issue into `.agent-dev/issues/GH-<number>.md`, so agents read issue context without the network and `solo validate` checks each issue's links offline. Add a `solo:<type>` label to bring a human-filed issue into the workflow.
+- **GitHub** is the source of truth for its issues. Agents use `gh` with labels (`solo:feature`, `solo:defect`, `solo:gap`, `solo:decision`, `solo:follow-up`, `solo:harness`), native blocking and sub-issues. `solo sync-issues` mirrors every labelled issue into `.agent-dev/issues/GH-<number>.md`, so agents read issue context without the network and `solo validate` checks each issue's links offline. Add a `solo:<type>` label to bring a human-filed issue into the workflow.
 - **Local markdown** keeps one validated file per issue in `.agent-dev/issues/`.
 - **GitLab** uses `glab`; its issues are not mirrored, so only the format of references to them is checked.
 
-Issues link both ways: an issue names its feature, requirements and blockers, and the PFS `Issues` line, the VFS `Issue` column and `issue_refs` in run plans and replay sessions cite issues. Closing an issue as wontfix, or settling a decision, cites the developer's `decision` approval for that issue ID. `Filing: draft-only` keeps agents from writing to a remote tracker; they leave drafts in `.agent-dev/issue-drafts/` instead. `.agent-dev/domain.md` points every skill at the glossary and ADRs.
+Every feature also gets a `feature` issue: a short description of the feature for its users, with links to its PFS, VFS and feature-map row. `/refine` creates it while the PFS is a draft; `/setup` offers to create the missing ones for existing features. It holds no verification state, verification never updates it, and it closes only when the developer records that the feature has shipped (a `decision` approval for the issue). A feature may have several feature issues under a main one, and its gaps, defects and decisions may be sub-issues. The feature map's `Feature issues` column is the only place a feature links to them, so linking never changes an approved spec.
+
+Issues link both ways: an issue names its feature, requirements and blockers, and the PFS `Issues` line, the VFS `Issue` column and `issue_refs` in run plans and replay sessions cite issues. Closing an issue as wontfix, or settling a decision, cites the developer's `decision` approval for that issue ID. `Filing: draft-only` keeps agents from writing to a remote tracker; they leave drafts in `.agent-dev/issue-drafts/` instead. `.agent-dev/domain.md` points every skill at the glossary and ADRs. The tracker file records the `Template version` it was written from, and `validate` warns when a newer template has changed the conventions; run `/setup` again to pick them up.
 
 ## Enforcement
 
 The record checker (Node 26 or later, no dependencies) checks the records mechanically. It is the `solo` command when installed from npm, and `solo-check.mjs` in each skill's `scripts/` folder and in `runtime/`; both take the same commands, described in [The solo command](#the-solo-command).
 
-`validate` rejects, among other things: an approved spec without a matching developer approval or changed since approval; a verified claim, slice or replay session without its revision or with evidence that does not exist; a feature folder missing from the index; an interop flag that is not a YAML boolean; `developer_acceptance_required: false`; a retired mechanism without measurements; an active mechanical architecture rule without a check command; an issue tracker without a known `Tracker`, a `Filing` policy or, for GitHub and GitLab, a `Repository`; a local or mirrored GitHub issue with an unknown status, type, feature, requirement or blocker, a blocked issue that names no blocker, a closed issue without a resolution, or a wontfix or settled decision without the developer's `decision` approval; an issue cited by a PFS `Issues` line, a VFS `Issue` column, a slice's or replay session's `issue_refs` that does not exist; a slice marked verified or accepted while an open defect issue covers one of its requirements.
+`validate` rejects, among other things: an approved spec without a matching developer approval or changed since approval; a verified claim, slice or replay session without its revision or with evidence that does not exist; a feature folder missing from the index; an interop flag that is not a YAML boolean; `developer_acceptance_required: false`; a retired mechanism without measurements; an active mechanical architecture rule without a check command; an issue tracker without a known `Tracker`, a `Filing` policy or, for GitHub and GitLab, a `Repository`; a local or mirrored GitHub issue with an unknown status, type, feature, requirement or blocker, a blocked issue that names no blocker, a closed issue without a resolution, or a wontfix or settled decision without the developer's `decision` approval; an issue cited by a PFS `Issues` line, a VFS `Issue` column, a slice's or replay session's `issue_refs` that does not exist; a slice marked verified or accepted while an open defect issue covers one of its requirements; a feature issue without a feature, description or `## Feature records`, or with evidence, checklists or requirement-status tables; a `Feature issues` cell listing a non-feature issue or another feature's issue; a PFS `Issues` line citing a feature issue; a shipped feature issue without the developer's `decision` approval; a parent issue that does not exist.
 
 The Claude Code plugin also installs hooks (`hooks/hooks.json`), active only in projects that have `.agent-dev/` or `.features/`:
 
@@ -98,7 +100,7 @@ Reading approval records is never restricted: use the Read tool, any shell comma
 
 ### Trust boundary
 
-The agent's shell runs with your operating-system permissions, so the hooks are guards, not a security boundary. The Bash check cannot see processes that outlive the command, Monitor commands, MCP tools or changes made outside Claude Code. Without a sandbox, an agent could also alter the hook's snapshot store. For an operating-system boundary, merge [`templates/claude-settings.json`](templates/claude-settings.json) into the project's `.claude/settings.json`:
+The agent's shell runs with your operating-system permissions, so the hooks are guards, not a security boundary. The Bash check cannot see processes that outlive the command, Monitor commands, MCP tools or changes made outside Claude Code. Without a sandbox, an agent could also alter the hook's snapshot store. For an operating-system boundary, the project's `.claude/settings.json` needs at least [`templates/claude-settings.json`](templates/claude-settings.json):
 
 ```json
 {
@@ -111,7 +113,16 @@ The agent's shell runs with your operating-system permissions, so the hooks are 
 }
 ```
 
-With these settings, Bash commands run in Claude Code's sandbox and cannot write the ledger, and the agent cannot rerun a command outside the sandbox. Hooks and your own terminal stay outside the sandbox, so `solo approve` and use recording keep working. Git operations that rewrite the ledger, such as checkout or pull, then fail inside the sandbox, so run those yourself. Plugins cannot install settings, so this step is yours. Skills installed with `npx skills`, or used in another agent, get `solo-check` but not the hooks; there the approval gate is instruction-only.
+With these settings, Bash commands run in Claude Code's sandbox and cannot write the ledger, and the agent cannot rerun a command outside the sandbox. Hooks and your own terminal stay outside the sandbox, so `solo approve` and use recording keep working. Git operations that rewrite the ledger, such as checkout or pull, then fail inside the sandbox, so run those yourself.
+
+Plugins cannot install settings, so `/setup` writes them. `solo claude-settings [--local-servers]` prints your existing `.claude/settings.json` with everything SoloFactory needs merged in, keeping every key and list entry you already have and naming on stderr any value it replaces. Beyond the base above, it adds:
+
+- **`sandbox.excludedCommands`** for a GitHub or GitLab tracker. Inside the sandbox, `gh` and `glab` cannot use your login (on macOS, the keychain and the system TLS trust service), so the tracker commands that the tracker file prescribes run outside it: `gh repo view`, `gh label list|create`, `gh issue list|view|create|edit|comment|close` (and the `glab` equivalents), plus `solo sync-issues` on GitHub. With `Filing: draft-only` only the read commands are listed, so an agent never gets an unsandboxed write; the hook blocks the writes as well. A call leaves the sandbox only when every command in it matches, so agents run each tracker command on its own and pass issue bodies through files under `$TMPDIR` rather than pipes. `solo sync-issues` must be the installed `solo` command: a path to `solo-check.mjs` in the settings would only work on one machine.
+- **`sandbox.network.allowLocalBinding: true`**, with `--local-servers`, when verification starts dev or preview servers. On macOS, sandboxed commands otherwise cannot listen on a port; the setting also lets them connect to any local port, so it is opt-in. It has no effect on Linux.
+
+`sandbox.enableWeakerNetworkIsolation` is not needed: Claude Code documents it for Go tools such as `gh` behind a TLS-intercepting proxy with a custom CA, and otherwise recommends excluding those tools, which the entries above do.
+
+Commit `.claude/settings.json` and the approval ledger (`.agent-dev/approvals.jsonl` and `.agent-dev/approval-uses.jsonl`). `validate` checks approved specs, closed decisions and exceptions against the ledger, so a clone without it fails, and a clone without the settings has no boundary. Skills installed with `npx skills`, or used in another agent, get `solo-check` but not the hooks; there the approval gate is instruction-only.
 
 ## The solo command
 
@@ -121,6 +132,7 @@ solo stale [--root DIR] [--since REV] [--json]      # verified claims whose sour
 solo metrics [--root DIR] [--json]                  # friction and run metrics as rates with numerators and denominators
 solo hash FILE [--json]                             # the Revision to set in a planned.md or verification.md
 solo sync-issues [--root DIR] [--json]              # mirror solo-labelled GitHub issues into .agent-dev/issues/ (needs gh; read-only on GitHub)
+solo claude-settings [--local-servers] [--root DIR] [--json]   # .claude/settings.json merged with the settings SoloFactory needs (read-only)
 solo approval-status --kind KIND --target ID [--revision REV] [--id ID] [--root DIR] [--json]
                                                    # the usable approval, or why none is; exit 1 if none
 solo approvals [--kind KIND] [--target ID] [--root DIR] [--json]   # every approval record and its validity

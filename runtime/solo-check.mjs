@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   SOLO_VERSION, APPROVALS_FILE, APPROVAL_KINDS, FEATURES_DIR, FORMAT_VERSION, aggregateMetrics, cell, currentRevision,
   docRevision, evaluateApproval, loadLedger, MIN_NODE_MAJOR, findProjectRoot, findTable, formatProblem, globToRegExp,
-  isAidProject, newApprovalId, resolveApproval, syncGitHubIssues, validateProject,
+  isAidProject, newApprovalId, projectClaudeSettings, resolveApproval, syncGitHubIssues, validateProject,
 } from './solo-lib.mjs';
 
 export const EXIT = { OK: 0, FINDINGS: 1, USAGE: 2, CONTEXT: 3 };
@@ -59,6 +59,16 @@ const COMMANDS = {
       + 'and write each one to .agent-dev/issues/GH-<number>.md, so "validate" can check its links offline and agents\n'
       + 'can read it without the network. Removes mirror files for issues that lost their label. Only reads from\n'
       + `GitHub. Needs an authenticated gh. Exits 3 when the tracker is not GitHub or gh fails.\n\n${ROOT_HELP}\n${JSON_HELP}`,
+  },
+  'claude-settings': {
+    summary: 'print .claude/settings.json merged with the settings SoloFactory needs',
+    usage: 'claude-settings [--local-servers] [--root DIR] [--json]',
+    options: ['local-servers', 'root', 'json'], positionals: 0,
+    help: () => 'Print the project\'s .claude/settings.json with the Claude Code settings SoloFactory needs merged in: the sandbox and\n'
+      + 'the ledger write protection; for a GitHub or GitLab tracker, the tracker commands that run outside the sandbox\n'
+      + '(write commands only with "Filing: autonomous") and, on GitHub, "solo sync-issues". Keeps every existing key and\n'
+      + 'list entry. Reports each existing value it replaces on stderr. Read-only: write the output to the file yourself.\n\n'
+      + `${opt('--local-servers', 'also let sandboxed commands listen on local ports (dev or preview servers\nused for verification; macOS only)', 17)}\n${rootHelp(17)}\n${jsonHelp(17)}`,
   },
   'approval-status': {
     summary: 'is there a usable approval for a kind and target? exit 1 if not',
@@ -130,6 +140,7 @@ function parseArgs(argv) {
     if (a === '--json') opts.json = true;
     else if (a === '--help' || a === '-h') opts.help = true;
     else if (a === '--version' || a === '-v') opts.version = true;
+    else if (a === '--local-servers') opts['local-servers'] = true;
     else if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       if (eq > 2) { opts[a.slice(2, eq)] = a.slice(eq + 1); continue; }
@@ -319,6 +330,16 @@ function requireKindAndTarget(opts) {
 const describeRejections = (res) => res.candidates
   .map((c) => `  ${c.id ?? `line ${c.line}`}${c.revision ? ` @ ${c.revision}` : ''}: ${[...c.reasons, ...c.problems].join(', ')}`);
 
+function cmdClaudeSettings(opts) {
+  const root = projectRoot(opts);
+  let res;
+  try { res = projectClaudeSettings(root, { localServers: Boolean(opts['local-servers']) }); } catch (e) { die(e.message, EXIT.CONTEXT); }
+  if (opts.json) { print(opts, res); return EXIT.OK; }
+  for (const c of res.changed) process.stderr.write(`${PROG}: replaces ${c.key}: ${JSON.stringify(c.from)} -> ${JSON.stringify(c.to)}\n`);
+  process.stdout.write(`${JSON.stringify(res.settings, null, 2)}\n`);
+  return EXIT.OK;
+}
+
 function cmdApprovalStatus(opts) {
   requireKindAndTarget(opts);
   const root = projectRoot(opts);
@@ -363,7 +384,7 @@ function cmdApprovals(opts) {
 
 const handlers = {
   validate: cmdValidate, stale: cmdStale, metrics: cmdMetrics, hash: cmdHash,
-  'sync-issues': cmdSyncIssues, 'approval-status': cmdApprovalStatus, approvals: cmdApprovals, approve: cmdApprove,
+  'sync-issues': cmdSyncIssues, 'claude-settings': cmdClaudeSettings, 'approval-status': cmdApprovalStatus, approvals: cmdApprovals, approve: cmdApprove,
 };
 
 /** Run the CLI with `argv` (arguments after the script) and return the exit code. */

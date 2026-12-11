@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
-  APPROVAL_USES_FILE, LEDGER_FILES, MIRROR_FILE_RE, REMOTE_TRACKERS, STATE_DIR, consumeApproval, isAidProject, parseYaml, readIssueTracker,
-  resolveApproval, validateProject,
+  APPROVAL_USES_FILE, LEDGER_FILES, MIRROR_FILE_RE, REMOTE_TRACKERS, STATE_DIR, consumeApproval, isAidProject, isTrackerWrite, parseYaml,
+  readIssueTracker, resolveApproval, validateProject,
 } from './solo-lib.mjs';
 
 const block = (msg) => { process.stderr.write(`SoloFactory: ${msg}\n`); process.exit(2); };
@@ -113,20 +113,10 @@ function gateInteropInvocations(command) {
   }
 }
 
-const TRACKER_WRITES = [
-  /\bgh\s+issue\s+(create|comment|close|reopen|edit|delete|lock|unlock|pin|unpin|transfer|develop)\b/,
-  /\bgh\s+label\s+(create|edit|delete|clone)\b/,
-  /\bglab\s+issue\s+(create|note|close|reopen|update|delete|subscribe|unsubscribe)\b/,
-  /\bglab\s+label\s+(create|edit|delete)\b/,
-];
-const API_CALL = /\b(gh|glab)\s+api\b/;
-const API_WRITE = /(-X\s*|--method[=\s]+)(POST|PATCH|PUT|DELETE)\b|\s(-f|-F|--field|--raw-field|--input)\b|\bmutation\b/i;
-
 function gateTrackerWrites(command) {
   const tracker = readIssueTracker(root);
   if (!REMOTE_TRACKERS.includes(tracker.kind?.value) || tracker.filing?.value !== 'draft-only') return;
-  const writes = TRACKER_WRITES.some((re) => re.test(command)) || (API_CALL.test(command) && API_WRITE.test(command));
-  if (!writes) return;
+  if (!isTrackerWrite(command)) return;
   block(`${STATE_DIR}/issue-tracker.md sets "Filing: draft-only", so agents do not write to the ${tracker.kind.value} tracker. `
     + `Write the issue as a draft in ${STATE_DIR}/issue-drafts/<slug>.md and list it in your report; the developer files it. `
     + 'Reading issues (list, view, solo sync-issues) is allowed.');
