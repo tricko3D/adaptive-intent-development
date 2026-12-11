@@ -1959,7 +1959,8 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
 
     deliver(root, 'B-002', 'F-001', 'F-001.R1', 'src/cart/cart.ts');
     opJson(root, 'release', '--assignment', w2.id, '--outcome', 'completed', '--evidence', '.features/F-001/verified.md');
-    assert.equal(opJson(root, 'integrate', '--item', 'B-002').integrated, true);
+    const merged = opJson(root, 'integrate', '--item', 'B-002');
+    assert.equal(merged.integrated, true, JSON.stringify(merged).slice(0, 2000));
 
     opJson(root, 'note', '--assignment', w3.id, '--action', 'challenge', '--detail', 'no commits or check records after 70 minutes');
     opJson(root, 'release', '--assignment', w3.id, '--outcome', 'replaced', '--reason', 'stalled after a challenge');

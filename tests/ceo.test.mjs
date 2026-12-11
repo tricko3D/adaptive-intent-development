@@ -132,7 +132,7 @@ function experiment(root, responses, { timeout = 10, slots = ['ceo', 'external']
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'responses.json'), JSON.stringify(responses));
   write(root, {
-    '.agent-dev/predictors.yaml': slots.map((slot) => `${slot}:\n  transport: command\n  command: ["${process.execPath}", "${join(fakeDir, 'fake-predictor.mjs')}", "${join(dir, 'responses.json')}", "${join(dir, 'capture')}", "${slot}"]\n  timeout_seconds: ${timeout}\n`).join(''),
+    '.agent-dev/predictors.yaml': slots.map((slot) => `${slot}:\n  transport: command\n  command: ['${process.execPath}', '${join(fakeDir, 'fake-predictor.mjs')}', '${join(dir, 'responses.json')}', '${join(dir, 'capture')}', '${slot}']\n  timeout_seconds: ${timeout}\n`).join(''),
   });
   return { capture: join(dir, 'capture'), respond: (more) => writeFileSync(join(dir, 'responses.json'), JSON.stringify({ ...responses, ...more })) };
 }
@@ -429,7 +429,7 @@ describe('independent shadow predictions', () => {
     assert.equal(ceoLog(root).length, 1, 'a predictor that answered is not asked again');
   });
 
-  test('the CEO model runs in a fresh, isolated invocation with no tools, settings, plugins, memory or history', () => {
+  test('the CEO model runs in a fresh, isolated invocation with no tools, settings, plugins, memory or history', { skip: process.platform === 'win32' && 'the stand-in claude is a script with a shebang line, which Windows cannot execute' }, () => {
     const root = project();
     const bin = tmp();
     const captureFile = join(bin, 'capture.json');
