@@ -12,7 +12,7 @@ export const STATE_DIR = '.agent-dev';
 export const APPROVALS_FILE = `${STATE_DIR}/approvals.jsonl`;
 export const APPROVAL_USES_FILE = `${STATE_DIR}/approval-uses.jsonl`;
 
-export const SOLO_VERSION = '0.13.1';
+export const SOLO_VERSION = '0.14.0';
 export const FORMAT_VERSION = 1;
 export const MIN_NODE_MAJOR = 26;
 export const FORMAT_FILE = `${STATE_DIR}/solo.json`;
@@ -2338,20 +2338,20 @@ export function operationStatus(root, { now = new Date() } = {}) {
   if (!mission.exists) decisions.push({ type: 'mission', message: `write the mission in ${MISSION_FILE} (the Product Manager drafts it with the human)` });
   else if (!approved) decisions.push({ type: 'mission', message: 'approve the mission and its operating envelope', command: `solo approve --kind mission --target ${MISSION_TARGET}` });
   const draftContracts = readContracts(root).filter((c) => c.status?.value === 'draft');
-  if (draftContracts.length) {
+  for (const c of draftContracts) {
     decisions.push({
-      type: 'contracts', message: `agree the shared contracts ${draftContracts.map((c) => c.id).join(', ')}`,
-      command: `solo approve --kind contract --target ${draftContracts.map((c) => c.id).join(',')}`, blocks: blocks((i) => draftContracts.some((c) => i.contracts.includes(c.id) || i.contract === c.id)),
+      type: 'contract', contract: c.id, message: `agree contract ${c.id} on its own`,
+      command: `solo approve --kind contract --target ${c.id}`, blocks: blocks((i) => i.contracts.includes(c.id) || i.contract === c.id),
     });
   }
   const unrefinedFeatures = [...new Set(backlog.items.filter((i) => i.status === 'unrefined').flatMap((i) => i.features))];
-  if (unrefinedFeatures.length) decisions.push({ type: 'refinement', message: `refine and approve ${unrefinedFeatures.join(', ')} together`, command: `/product-analyst ${unrefinedFeatures.join(' ')}`, blocks: blocks((i) => i.status === 'unrefined') });
+  if (unrefinedFeatures.length) decisions.push({ type: 'refinement', message: `refine ${unrefinedFeatures.join(', ')} together; each spec is then approved on its own`, command: `/product-analyst ${unrefinedFeatures.join(' ')}`, blocks: blocks((i) => i.status === 'unrefined') });
   const awaitingAcceptance = [...new Set(backlog.items.filter((i) => i.status === 'integrated' && i.kind === 'feature').flatMap((i) => i.features))];
   if (awaitingAcceptance.length) decisions.push({ type: 'acceptance', message: `accept ${awaitingAcceptance.join(', ')} on the integration branch`, command: `/accept ${awaitingAcceptance.join(' ')}` });
   const issues = loadLocalIssues(root, (abs) => readFileSync(abs, 'utf8')).issues;
   const openDecisions = [...issues.values()].filter((i) => i.type === 'decision' && !CLOSED_ISSUE_STATUS.includes(i.status));
   if (openDecisions.length) {
-    decisions.push({ type: 'decision', message: `settle ${openDecisions.map((d) => d.id).join(', ')}`, command: `solo approve --kind decision --target ${openDecisions.map((d) => d.id).join(',')} --scope "<what you decided>"`, blocks: blocks((i) => i.issue_refs.some((r) => openDecisions.some((d) => d.id === r))) });
+    for (const d of openDecisions) decisions.push({ type: 'decision', issue: d.id, message: `settle ${d.id}`, command: `solo approve --kind decision --target ${d.id} --scope "<what you decided>"`, blocks: blocks((i) => i.issue_refs.includes(d.id)) });
   }
   const exhaustedDecisions = exhausted.map((id) => ({ type: 'budget', message: `${id} used all ${envelope.max_attempts_per_item} attempts; decide whether to re-plan, hold or extend it`, blocks: [id] }));
 

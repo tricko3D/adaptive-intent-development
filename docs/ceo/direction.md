@@ -339,7 +339,7 @@ These are the questions for the DeltaPad evaluation.
 
 **Flow for one decision** (DeltaPad: "what happens to the rest of a stroke when you erase across it?"):
 
-1. The Product Analyst writes D-0007 with its packet and a `## Context`: DeltaPad is a handwriting notebook; every erase can be undone; the human once said "it should feel like paper", quoted under Evidence; the eraser section of the PFS, quoted under Excerpts. `Evaluation: preference-application`.
+1. *(Since 0.14.0, D-017: the record also has a human-facing `## Proposal`, which the predictors receive too, and Context is optional free text with verified excerpts.)* The Product Analyst writes D-0007 with its packet and a `## Context`: DeltaPad is a handwriting notebook; every erase can be undone; the human once said "it should feel like paper", quoted under Evidence; the eraser section of the PFS, quoted under Excerpts. `Evaluation: preference-application`.
 2. `solo decision open D-0007` checks the excerpt against the PFS file, adds the refined vision and the human's earlier eraser decisions with their rationale, and freezes the payload as `payloads/<sha256>.json`.
 3. The CEO runs `solo decision predict D-0007`. The hook sends the same bytes to the CEO model (a fresh `claude -p` with no tools, in an empty directory) and to the external model's endpoint. Both records land in separate sealed logs. The CEO sees only `ceo: recorded`, `external: timeout`.
 4. The hook now lets the CEO present the packet. The human picks "Split into two pieces"; the hook records it.

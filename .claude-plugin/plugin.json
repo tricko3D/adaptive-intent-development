@@ -1,6 +1,6 @@
 {
   "name": "solo",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "SoloFactory: a software factory of agent skills built on human intent, autonomous execution, evidence-based verification and evolving harnesses.",
   "author": { "name": "tricko3D", "url": "https://github.com/tricko3D" },
   "homepage": "https://github.com/tricko3D/solofactory",

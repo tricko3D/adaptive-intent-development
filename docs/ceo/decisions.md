@@ -125,3 +125,29 @@ Why the direction in `direction.md` is what it is. One entry per decision: what 
   - **Presentation is gated on dispatch:** the hook refuses `AskUserQuestion` for a packet until every configured predictor has a record (a prediction or a failure).
   - **Existing delegation is kept, bound to the CEO slot's current cohort.** It still needs the human's explicit `delegation` approval, which has not been granted. The external predictor can never ground a delegation in this version.
 - **Revisit with DeltaPad evidence:** the history-retrieval rule (it may grow large for small external models; any reduction must be a new shared payload for both), whether to keep separate logs once an external model is live, and the cost of one CEO-model call per decision.
+
+## D-017 Human-facing proposals, separate from the governance record
+
+- **Status:** decided. **Decided by:** human, 2026-12-11 ("Machine-facing rigor must not translate into human-facing bureaucracy"); implementation choices below were made in refinement.
+- **Observed (DeltaPad, 2026-12-11):** the Product Manager asked for approval of the refined vision, the mission and four contracts. The request listed files to read and three decisions made of approval mechanics. Every option carried Evidence, Risks, Trade-offs and Consequences, including "Evidence: the reasons, if the human gives them". The four contracts could only be approved or rejected together. The human could not decide from the message. The full case is in `examples/discovery-approvals.md`.
+- **Root cause, across the harness:**
+  - **Runtime:** it required four fields on every option. It modelled an approval as a two-option choice, so the fields described the mechanics of approving.
+  - **Template:** it had no place for the substance of a proposal. The five-part Context from D-016 added a second set of slots to fill.
+  - **CEO skill:** it showed the record "verbatim, with nothing added", and gave a command "with a one-line description".
+  - **Batching:** `operation status`, the Product Manager, the Product Analyst and the QA Lead each turned batching into one approval for several documents.
+- **Decision:**
+  - **Proposal section:** a decision record gains a `## Proposal`. It is what the human reads, written in the framing role's professional voice, self-contained, and shaped by the communication aims in the shared contract (Talking to the human), not by fields.
+  - **Packet:** options need only a label and a one-line description. Context becomes optional supporting material, with verified excerpts.
+  - **Approvals:** each approval decision covers one target, with the options "Approve as presented" and "Request changes".
+  - **Presentation:** the CEO shows the Proposals, asks several independent decisions together in one question set, and gives `solo approve` commands only for what the human chose.
+  - **Partial changes:** a requested change goes back as a change to that part only.
+- **Mechanical checks** (`decision open`; `validate` for records not yet opened):
+  - the Proposal is present;
+  - it has at least 40 words besides file names and links;
+  - no revision hash appears in what the human reads;
+  - an approval decision has one target;
+  - an approval Proposal does not tell the human to approve.
+  
+  Judging whether a Proposal is clear stays with the role and the CEO, whose first step is to read it as the human would.
+- **Unchanged:** revision-bound approvals, the ledger and its enforcement, decision IDs, the presentation hash check, dependency tracking, ownership, envelopes and the shadow predictions. The predictors now also receive the Proposal. The context policy and payload schema changed (`solo-context/2`, `solo-decision-payload/2`), so earlier predictions stay in their own cohort.
+- **Legacy:** records opened before 0.14.0 still parse, and "Not as presented" is still accepted. Communication problems on an already-opened record are warnings, not errors, so no live session is blocked.

@@ -43,10 +43,14 @@ function project() {
 }
 
 const OPTS = ['Whole stroke vanishes', 'Split into two pieces'];
+const PROPOSAL = 'Erasing across the middle of a stroke can either remove the whole stroke or cut it where the eraser passed, leaving two pieces. '
+  + 'Whole-stroke erasing is fast and forgiving for quick corrections, but it removes ink the learner did not touch. '
+  + 'Splitting behaves like a paper eraser and keeps the rest of the working, but it leaves small fragments to tidy. '
+  + 'Either way every erase can be undone. Which behaviour should the eraser have?';
 const [WHOLE, SPLIT] = ['whole-stroke-vanishes', 'split-into-two-pieces'];
 const DECISION = ({
   id = 'D-0001', kind = 'refinement', category = 'eraser', exposure = 'neutral', evaluation = 'judgment-generalization', extra = '', options = OPTS,
-  evidence = 'Paper erasers remove only what they touch.', excerpts = 'none', rationale = '', feature = 'F-001',
+  evidence = 'Paper erasers remove only what they touch.', excerpts = 'none', rationale = '', feature = 'F-001', proposal = PROPOSAL,
 } = {}) => `# Decision ${id}: eraser behaviour
 
 Status: open
@@ -60,6 +64,9 @@ Feature: ${feature}
 ${extra}
 ## Exploration
 Most apps remove whole strokes.
+
+## Proposal
+${proposal}
 
 ## Context
 ### Product
@@ -229,9 +236,10 @@ describe('decision packets', () => {
       assert.match(r.stderr, pattern);
     };
     fails(DECISION().replace('- Risks: surprises some users', '- Risks: surprises some users; we recommend it'), /must be neutral, but it says "recommend"/);
-    fails(DECISION().replace('- Evidence: observed in comparable apps\n', ''), /needs "- Evidence:"/);
-    fails(DECISION().replace(/## Context[\s\S]*?## Packet/, '## Packet'), /needs a "## Context" section/);
-    fails(DECISION().replace('Every erase can be undone.', ''), /Context "### Constraints" is empty; write "none"/);
+    fails(DECISION().replace(`${OPTS[0]} happens.\n`, ''), /option "Whole stroke vanishes" needs a one-line description/);
+    fails(DECISION({ proposal: '' }), /needs a "## Proposal" section/);
+    fails(DECISION({ proposal: 'Please read the drafts before you answer: `.agent-dev/refined-vision.md` and [C-1](.agent-dev/contracts/C-1.md).' }), /the Proposal has \d+ words besides file names and links/);
+    fails(DECISION({ proposal: `${PROPOSAL} The best option is splitting.` }), /the Proposal must not favour an option \("best option"\)/);
     fails(DECISION().replace('Evaluation: judgment-generalization\n', ''), /Evaluation must be one of preference-recall, preference-application, judgment-generalization, insufficient-evidence/);
     fails(DECISION({ excerpts: '#### docs/eraser.md\nErasers split strokes in two.' }), /docs\/eraser.md does not exist/);
     write(root, { 'docs/eraser.md': '# Notes\nErasers   split\nstrokes in two.\n' });
@@ -240,7 +248,10 @@ describe('decision packets', () => {
     assert.equal(json(root, 'validate').status, 1, 'an open record with problems is a validation error');
     openDecision(root, 'D-0001', { excerpts: '#### docs/eraser.md\n```\nErasers split strokes in two.\n```' });
     assert.match(cli(root, 'decision', 'open', 'D-0001').stdout, /already open/);
-    assert.equal(json(root, 'decision', 'next-id').data.id, 'D-0002');
+    const bare = DECISION({ id: 'D-0002' }).replace(/## Context[\s\S]*?## Packet/, '## Packet').replace(/- (Evidence|Risks|Trade-offs|Consequences): .*\n/g, '');
+    write(root, { '.agent-dev/decisions/D-0002.md': bare });
+    assert.equal(cli(root, 'decision', 'open', 'D-0002').status, 0, 'no fixed option fields and no Context are required: the Proposal carries the substance');
+    assert.equal(json(root, 'decision', 'next-id').data.id, 'D-0003');
     assert.equal(json(root, 'validate').status, 0);
   });
 
@@ -270,6 +281,57 @@ describe('decision packets', () => {
   });
 });
 
+describe('human-facing proposals (regression: DeltaPad discovery approvals)', () => {
+  const examples = [...readFileSync(join(repo, 'docs/ceo/examples/discovery-approvals.md'), 'utf8').matchAll(/```markdown\n([\s\S]*?)```/g)].map((m) => m[1]);
+  const idOf = (text) => text.match(/^# Decision (D-\d{4})/)[1];
+
+  test('every example proposal from the revised system opens through the real runtime, one document per decision', () => {
+    const root = project();
+    assert.equal(examples.length, 6, 'the vision, the mission and four separate contracts');
+    for (const text of examples) {
+      write(root, { [`.agent-dev/decisions/${idOf(text)}.md`]: text });
+      const r = cli(root, 'decision', 'open', idOf(text));
+      assert.equal(r.status, 0, `${idOf(text)}: ${r.stderr}`);
+    }
+    const targets = readLog(root, '.agent-dev/ceo/packets.jsonl').map((p) => `${p.approval.kind} ${p.approval.target}`);
+    assert.deepEqual(targets, ['vision vision', 'mission mission', 'contract C-1', 'contract C-2', 'contract C-3', 'contract C-4']);
+    const payload = payloadOf(root, 'D-0011');
+    assert.match(payload.proposal, /"not verified" is what you see whenever the engine cannot decide/, 'predictors read the same substance as the human');
+    assert.equal(json(root, 'validate').status, 0);
+  });
+
+  test('the old procedural requests are refused: no substance, hashes in what the human reads, four contracts fused into one', () => {
+    const root = project();
+    const [vision, , c1] = examples;
+    const procedural = vision.replace(/## Proposal[\s\S]*?## Packet/, '## Proposal\nDiscovery is ready for your approval. Please read `.agent-dev/refined-vision.md` before you answer.\n\n## Packet')
+      .replace('The six features and constraints above become the basis for the mission and backlog.', 'Approve the refined vision at revision sha256:cda36985fbcdf294 as written.');
+    write(root, { '.agent-dev/decisions/D-0007.md': procedural });
+    const r = cli(root, 'decision', 'open', 'D-0007');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /the Proposal has \d+ words besides file names and links/);
+    assert.match(r.stderr, /"sha256:cda36985fbcdf294" belongs in the header/);
+    const fused = c1.replace(/D-0010/g, 'D-0009').replace('Approval target: contract C-1', 'Approval target: contract C-1,C-2,C-3,C-4');
+    write(root, { '.agent-dev/decisions/D-0009.md': fused });
+    assert.match(cli(root, 'decision', 'open', 'D-0009').stderr, /one approval decision approves one target, so the human can approve, change or hold each on its own/);
+    const pushy = c1.replace('It depends on nothing else.', 'Please approve it today. It depends on nothing else.');
+    write(root, { '.agent-dev/decisions/D-0010.md': pushy });
+    assert.match(cli(root, 'decision', 'open', 'D-0010').stderr, /may explain and argue for what it proposes, but not tell the human to approve it \("please approve"\)/i);
+    assert.match(cli(root, 'validate').stdout, /D-0007\.md: .*Proposal has/, 'an unopened open record with these problems fails validation');
+  });
+
+  test('"Request changes" is the human\'s answer when the ledger approves a different revision', () => {
+    const root = project();
+    write(root, { '.agent-dev/contracts/C-1.md': '# Contract C-1\n' });
+    const revision = json(root, 'hash', join(root, '.agent-dev/contracts/C-1.md')).data.revision;
+    write(root, { '.agent-dev/decisions/D-0010.md': examples[2].replace(/^Approval revision: .*$/m, `Approval revision: ${revision}`) });
+    assert.equal(cli(root, 'decision', 'open', 'D-0010').status, 0);
+    sleep(5);
+    write(root, { '.agent-dev/contracts/C-1.md': '# Contract C-1\nStrokes keep their samples.\n' });
+    approve(root, '--kind', 'contract', '--target', 'C-1');
+    assert.equal(json(root, 'decision', 'history').data[0].outcome.answer, 'Request changes');
+  });
+});
+
 const keysDeep = (v, out = new Set()) => {
   if (Array.isArray(v)) v.forEach((x) => keysDeep(x, out));
   else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { out.add(k); keysDeep(x, out); }
@@ -286,12 +348,14 @@ describe('the canonical decision payload', () => {
     openDecision(root, 'D-0003', { id: 'D-0003', excerpts: '#### docs/eraser.md\nErasers split strokes in two.' });
     const text = cli(root, 'decision', 'payload', 'D-0003', '--json').stdout.trim();
     const p = JSON.parse(text);
-    assert.equal(p.schema, 'solo-decision-payload/1');
+    assert.equal(p.schema, 'solo-decision-payload/2');
+    assert.equal(p.proposal, PROPOSAL, 'predictors read what the human reads');
     assert.deepEqual(p.decision, { id: 'D-0003', revision: 1, kind: 'refinement', category: 'eraser', feature: 'F-001' });
     assert.deepEqual(p.options.map((o) => o.id), [WHOLE, SPLIT]);
-    assert.equal(p.options[0].trade_offs, 'speed against precision');
-    assert.equal(p.context.constraints, 'Every erase can be undone.');
-    assert.equal(p.context.uncertainties, 'Whether pen pressure should matter.');
+    assert.match(p.options[0].detail, /Trade-offs: speed against precision/);
+    assert.match(p.context.text, /Every erase can be undone\./);
+    assert.match(p.context.text, /Whether pen pressure should matter\./);
+    assert.doesNotMatch(p.context.text, /Erasers split strokes in two/, 'an excerpt is carried once, with its provenance');
     assert.deepEqual(p.context.excerpts.map((e) => [e.source, e.verified, e.text]), [['docs/eraser.md', true, 'Erasers split strokes in two.']]);
     assert.match(p.context.refined_vision.text, /feel like paper/);
     assert.match(p.task.instruction, /Predict the human's choice, not the option you consider best/);

@@ -1897,7 +1897,7 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
     assert.deepEqual(statusOf(root), { 'B-001': 'unrefined', 'B-002': 'unrefined', 'B-003': 'unrefined', 'B-004': 'unrefined' });
     const st = opJson(root, 'status');
     assert.deepEqual(st.dispatchable, [], 'nothing is dispatched before the mission is approved');
-    assert.deepEqual(st.human_decisions.map((d) => d.type), ['mission', 'contracts', 'refinement']);
+    assert.deepEqual(st.human_decisions.map((d) => d.type), ['mission', 'contract', 'refinement']);
     assert.match(st.human_decisions[1].command, /solo approve --kind contract --target C-001$/);
     assert.equal(op(root, 'assign', '--item', 'B-001').status, 1);
 

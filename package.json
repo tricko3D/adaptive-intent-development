@@ -1,6 +1,6 @@
 {
   "name": "solofactory",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "SoloFactory: the solo command-line tool for validating SoloFactory project records and recording the human's approvals.",
   "private": true,
   "type": "module",

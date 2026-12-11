@@ -25,12 +25,16 @@ export const DECISION_KINDS = ['discovery', 'refinement', 'verification', 'prior
 export const DELEGABLE_KINDS = ['refinement'];
 export const EXPOSURES = ['neutral', 'assisted'];
 export const EVALUATION_CLASSES = ['preference-recall', 'preference-application', 'judgment-generalization', 'insufficient-evidence'];
-export const OPTION_FIELDS = ['Evidence', 'Risks', 'Trade-offs', 'Consequences'];
 export const RECOMMEND_OPTION = 'Need a recommendation';
 export const RECOMMEND_DESCRIPTION = 'Show me a recommendation before I decide. This decision then counts as assisted.';
 export const MAX_PACKET_OPTIONS = 3;
 export const APPROVE_AS_PRESENTED = 'Approve as presented';
+export const REQUEST_CHANGES = 'Request changes';
 export const NOT_AS_PRESENTED = 'Not as presented';
+export const APPROVAL_SECOND_OPTIONS = [REQUEST_CHANGES, NOT_AS_PRESENTED];
+export const MIN_PROPOSAL_WORDS = 40;
+const APPROVAL_STEER_RE = /\(recommended\)|\byou should approve\b|\bplease approve\b|\brecommend(?:s|ed|ing)? (?:that you )?approv|\bi recommend approv/i;
+const REVISION_HASH_RE = /sha256:[0-9a-f]{8,}/i;
 const RECOMMENDATION_RE = /\(recommended\)|\brecommend(?:s|ed|ation|ing)?\b|\bwe suggest\b|\bi would (?:choose|pick|go with)\b|\bbest option\b|\bpreferred option\b|\byou should (?:choose|pick)\b/i;
 const DECISION_ID_RE = /^D-\d{4,}$/;
 const CONFIDENCE_LEVEL_DEFAULT = 0.95;
@@ -143,11 +147,11 @@ export function optionId(label) {
   return String(label).normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').trim().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
 }
 
-/** The packet of a decision record: its question and options, each with a summary and the four required fields. */
+/** The packet of a decision record: its question and options, each with a label and a one-line description, and any detail the option needs. */
 export function parsePacket(text) {
   const sec = sectionLines(text, 'Packet');
-  const problems = [];
-  if (!sec) return { question: null, options: [], text: '', problems: ['needs a "## Packet" section with the question and its options'] };
+  const problems = []; const presentation = [];
+  if (!sec) return { question: null, options: [], text: '', problems: ['needs a "## Packet" section with the question and its options'], presentation };
   const body = sec.body.join('\n').trim();
   const question = (body.match(/^Question:\s*(.+)$/m)?.[1] ?? '').trim();
   if (!question) problems.push('the packet needs a "Question:" line');
@@ -155,12 +159,12 @@ export function parsePacket(text) {
   let current = null;
   for (const l of sec.body) {
     const h = l.match(/^###\s+(.+?)\s*$/);
-    if (h) { current = { id: optionId(h[1]), label: h[1], summary: '', fields: {} }; options.push(current); continue; }
+    if (h) { current = { id: optionId(h[1]), label: h[1], summary: '', detail: [] }; options.push(current); continue; }
     if (!current) continue;
-    const f = l.match(/^-\s+([A-Za-z-]+):\s*(.*)$/);
-    if (f && OPTION_FIELDS.some((k) => k.toLowerCase() === f[1].toLowerCase())) { current.fields[OPTION_FIELDS.find((k) => k.toLowerCase() === f[1].toLowerCase())] = f[2].trim(); continue; }
-    if (l.trim() && !current.summary && !Object.keys(current.fields).length) current.summary = l.trim();
+    if (!current.summary && !current.detail.length && l.trim() && !/^\s*[-*]\s/.test(l)) current.summary = l.trim();
+    else if (current.summary || l.trim()) current.detail.push(l);
   }
+  for (const o of options) o.detail = o.detail.join('\n').trim();
   if (options.length < 2) problems.push('the packet needs at least two options, each a "### <label>" heading');
   if (options.length > MAX_PACKET_OPTIONS) problems.push(`the packet has ${options.length} options; at most ${MAX_PACKET_OPTIONS} fit beside "${RECOMMEND_OPTION}"`);
   const labels = new Set(); const ids = new Set();
@@ -169,54 +173,61 @@ export function parsePacket(text) {
     else if (ids.has(o.id) || !o.id) problems.push(`option "${o.label}" needs a label whose letters and digits differ from the other options, so it has a stable identifier`);
     labels.add(o.label); ids.add(o.id);
     if (o.label === RECOMMEND_OPTION) problems.push(`"${RECOMMEND_OPTION}" is added when the packet is presented; do not list it`);
-    if (!o.summary) problems.push(`option "${o.label}" needs a one-line summary under its heading`);
-    for (const k of OPTION_FIELDS) if (!nonEmpty(o.fields[k])) problems.push(`option "${o.label}" needs "- ${k}:"`);
+    if (!o.summary) problems.push(`option "${o.label}" needs a one-line description under its heading`);
   }
   const lint = body.match(RECOMMENDATION_RE);
   if (lint) problems.push(`the packet must be neutral, but it says "${lint[0]}"; keep recommendations in the Exploration section, where they make the decision assisted`);
-  return { question, options, text: body, problems };
+  const hash = [question, ...options.flatMap((o) => [o.label, o.summary])].join('\n').match(REVISION_HASH_RE);
+  if (hash) presentation.push(`the question and option descriptions are read by the human; "${hash[0]}" belongs in the header (Approval revision), not in what they read`);
+  return { question, options, text: body, problems, presentation };
 }
 
-export const CONTEXT_PARTS = ['Product', 'Constraints', 'Evidence', 'Uncertainties', 'Excerpts'];
 const isUrlSource = (s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
 const squash = (s) => String(s).replace(/\s+/g, ' ').trim();
 
-/** The decision's shared context: the five parts every predictor receives, and the excerpts quoted from their sources. */
+const plainWords = (text) => text.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/`[^`]*`/g, ' ')
+  .split(/\s+/).filter((w) => /[A-Za-z]{2,}/.test(w) && !/[/\\]|\.(md|ya?ml|json|ts|js)$/i.test(w));
+
+/**
+ * The human-facing proposal: what the human reads to decide, written by the framing role in its own professional voice.
+ * Its problems are about communication, so a record opened before this section existed is only warned about.
+ */
+export function parseProposal(text, kind) {
+  const sec = sectionLines(text, 'Proposal');
+  const body = sec ? sec.body.join('\n').trim() : '';
+  const problems = [];
+  if (!body) problems.push('needs a "## Proposal" section: what the human reads to decide, self-contained, in the voice of the role that frames it');
+  else {
+    const words = plainWords(body).length;
+    if (words < MIN_PROPOSAL_WORDS) problems.push(`the Proposal has ${words} words besides file names and links; explain what is proposed, why and what it changes, so the human can decide without opening anything`);
+    const hash = body.match(REVISION_HASH_RE);
+    if (hash) problems.push(`the Proposal shows "${hash[0]}"; revisions and hashes stay in the header, subordinate to the substance`);
+    const steer = body.match(kind === 'approval' ? APPROVAL_STEER_RE : RECOMMENDATION_RE);
+    if (steer) problems.push(kind === 'approval'
+      ? `the Proposal may explain and argue for what it proposes, but not tell the human to approve it ("${steer[0]}")`
+      : `the Proposal must not favour an option ("${steer[0]}"); recommendations belong in Exploration and make the decision assisted`);
+  }
+  return { text: body, problems };
+}
+
+/** Supporting context for traceability and the predictors: free text, plus excerpts quoted from their sources under "#### <path or URL>". */
 export function parseContext(text) {
   const sec = sectionLines(text, 'Context');
-  if (!sec) return { parts: {}, excerpts: [], text: '', problems: [`needs a "## Context" section with ${CONTEXT_PARTS.map((p) => `"### ${p}"`).join(', ')}; write "none" under a part that has nothing`] };
-  const raw = {}; let current = null;
+  if (!sec) return { excerpts: [], body: '', text: '', problems: [] };
+  const problems = []; const excerpts = []; const rest = [];
+  let cur = null;
   for (const l of sec.body) {
-    const h = l.match(/^###\s+(.+?)\s*$/);
-    if (h) { current = h[1]; raw[current] = []; continue; }
-    if (current) raw[current].push(l);
+    const h4 = l.match(/^####\s+(.+?)\s*$/);
+    if (h4) { cur = { source: strip(h4[1]), body: [] }; excerpts.push(cur); continue; }
+    if (/^#{1,3}\s/.test(l)) cur = null;
+    if (cur) cur.body.push(l); else rest.push(l);
   }
-  const problems = [];
-  const parts = {};
-  for (const p of CONTEXT_PARTS) {
-    const body = raw[p]?.join('\n').trim() ?? '';
-    if (!(p in raw)) problems.push(`the Context section needs "### ${p}"`);
-    else if (!body) problems.push(`Context "### ${p}" is empty; write "none" when there is nothing`);
-    parts[p] = body;
+  for (const e of excerpts) {
+    e.text = e.body.join('\n').trim().replace(/^```[^\n]*\n/, '').replace(/\n```$/, '').trim();
+    delete e.body;
+    if (!e.text) problems.push(`excerpt ${e.source} has no text; quote what the decision depends on, a reference alone is not enough`);
   }
-  for (const k of Object.keys(raw)) if (!CONTEXT_PARTS.includes(k)) problems.push(`the Context section has an unknown part "### ${k}"; use ${CONTEXT_PARTS.join(', ')}`);
-  const excerpts = [];
-  if (parts.Excerpts && strip(parts.Excerpts).toLowerCase() !== 'none') {
-    let cur = null;
-    for (const l of lines(parts.Excerpts)) {
-      const h = l.match(/^####\s+(.+?)\s*$/);
-      if (h) { cur = { source: strip(h[1]), body: [] }; excerpts.push(cur); continue; }
-      if (cur) cur.body.push(l);
-      else if (l.trim()) problems.push('each excerpt starts with "#### <path or URL>" followed by the quoted text');
-    }
-    for (const e of excerpts) {
-      const b = e.body.join('\n').trim();
-      e.text = b.replace(/^```[^\n]*\n/, '').replace(/\n```$/, '').trim();
-      delete e.body;
-      if (!e.text) problems.push(`excerpt ${e.source} has no text; quote what the decision depends on, a reference alone is not enough`);
-    }
-  }
-  return { parts, excerpts, text: sec.body.join('\n').trim(), problems };
+  return { excerpts, body: rest.join('\n').trim(), text: sec.body.join('\n').trim(), problems };
 }
 
 /** Check each excerpt against its source file, so the payload quotes what the project actually says. */
@@ -235,7 +246,7 @@ export function verifyExcerpts(root, excerpts) {
   return { problems, excerpts: verified };
 }
 
-export const packetHash = (packet, context) => fileRevision(`${packet.text}\n## Context\n${context.text}`);
+export const packetHash = (packet, context, proposal) => fileRevision(`${packet.text}\n## Context\n${context.text}${proposal?.text ? `\n## Proposal\n${proposal.text}` : ''}`);
 const decisionList = (v) => (empty(v) ? [] : String(v).split(/[,\s]+/).map(strip).filter(Boolean));
 
 /** A decision record with its header, packet, context and problems. */
@@ -246,6 +257,7 @@ export function readDecision(root, id) {
   const field = (n) => headerField(text, n);
   const packet = parsePacket(text);
   const context = parseContext(text);
+  const proposal = parseProposal(text, field('Kind')?.value);
   const problems = [];
   const status = field('Status')?.value; const kind = field('Kind')?.value; const exposure = field('Exposure')?.value;
   const evaluation = strip(field('Evaluation')?.value) || null;
@@ -260,20 +272,22 @@ export function readDecision(root, id) {
   for (const r of [...revises, ...related]) if (!DECISION_ID_RE.test(r)) problems.push(`Revises and Related name decision IDs such as D-0001, not "${r}"`);
   if (revises.includes(id) || related.includes(id)) problems.push('a decision cannot revise or relate to itself');
   const approvalTarget = field('Approval target')?.value;
+  const presentation = [...packet.presentation, ...proposal.problems];
   let approval = null;
   if (kind === 'approval') {
     const m = String(approvalTarget ?? '').match(/^(\S+)\s+(\S+)$/);
     if (!m) problems.push('an approval decision names its "Approval target: <kind> <target>"');
     else approval = { kind: m[1], target: m[2], revision: strip(field('Approval revision')?.value) || null };
+    if (approval && /,/.test(approval.target)) presentation.push(`one approval decision approves one target, so the human can approve, change or hold each on its own; split ${approval.target} into one decision each and say in each Proposal how they depend on each other`);
     if (approval && !approval.revision) problems.push('an approval decision names the "Approval revision:" it presents');
     const labels = packet.options.map((o) => o.label);
-    if (labels.join('|') !== `${APPROVE_AS_PRESENTED}|${NOT_AS_PRESENTED}`) problems.push(`an approval decision has exactly the options "${APPROVE_AS_PRESENTED}" and "${NOT_AS_PRESENTED}"`);
+    if (labels[0] !== APPROVE_AS_PRESENTED || !APPROVAL_SECOND_OPTIONS.includes(labels[1]) || labels.length !== 2) problems.push(`an approval decision has exactly the options "${APPROVE_AS_PRESENTED}" and "${REQUEST_CHANGES}"`);
   }
   const framingProblems = [...packet.problems, ...context.problems];
   return {
     id, abs, text, status, kind, exposure, evaluation, category: strip(field('Category')?.value) || null, feature: strip(field('Feature')?.value) || null,
-    asked_by: field('Asked by')?.value ?? null, revises, related, approval, packet, context, rationale: sectionText(text, 'Rationale'),
-    hash: framingProblems.length ? null : packetHash(packet, context), problems: [...problems, ...framingProblems],
+    asked_by: field('Asked by')?.value ?? null, revises, related, approval, packet, context, proposal, rationale: sectionText(text, 'Rationale'),
+    hash: framingProblems.length ? null : packetHash(packet, context, proposal), problems: [...problems, ...framingProblems], presentation,
   };
 }
 
@@ -299,7 +313,7 @@ function ledgerOutcome(ledger, packet) {
   const after = ledger.approvals.map((e) => e.record).filter((r) => r.kind === a.kind && r.target === a.target && isIso(r.timestamp) && Date.parse(r.timestamp) > Date.parse(packet.timestamp));
   const first = after.sort((x, y) => Date.parse(x.timestamp) - Date.parse(y.timestamp))[0];
   if (!first) return null;
-  return { decision: packet.decision, packet_hash: packet.packet_hash, answer: first.revision === a.revision ? APPROVE_AS_PRESENTED : NOT_AS_PRESENTED, type: 'choice', source: 'ledger', approval_id: first.id, timestamp: first.timestamp };
+  return { decision: packet.decision, packet_hash: packet.packet_hash, answer: first.revision === a.revision ? APPROVE_AS_PRESENTED : packet.options[1]?.label ?? REQUEST_CHANGES, type: 'choice', source: 'ledger', approval_id: first.id, timestamp: first.timestamp };
 }
 
 /** The human's runtime-captured answer to one opened packet: a choice, a free-text answer, or a request for a recommendation. */
@@ -356,8 +370,8 @@ export function decisionHistory(root, decision) {
   return history.sort((a, b) => Date.parse(a.decided_at) - Date.parse(b.decided_at) || a.decision.localeCompare(b.decision));
 }
 
-export const PAYLOAD_SCHEMA = 'solo-decision-payload/1';
-export const CONTEXT_POLICY = 'solo-context/1: decision record Context (excerpts verified against their sources), the refined vision, and the human\'s answered decisions in the same category or feature or named in Related, excluding the decision\'s own revision chain';
+export const PAYLOAD_SCHEMA = 'solo-decision-payload/2';
+export const CONTEXT_POLICY = 'solo-context/2: the human-facing Proposal, the decision record Context (excerpts verified against their sources), the refined vision, and the human\'s answered decisions in the same category or feature or named in Related, excluding the decision\'s own revision chain';
 export const PREDICTION_TASK = {
   version: 'solo-predict-task/1',
   instruction: 'Predict which option this human will choose for the decision below, using only the information in this payload. '
@@ -405,12 +419,10 @@ export function buildPayload(root, d, excerpts, revision) {
     task: PREDICTION_TASK,
     decision: { id: d.id, revision, kind: d.kind, category: realCategory(d.category), feature: realCategory(d.feature) },
     question: d.packet.question,
-    options: d.packet.options.map((o) => ({
-      id: o.id, label: o.label, summary: o.summary,
-      evidence: o.fields.Evidence, risks: o.fields.Risks, trade_offs: o.fields['Trade-offs'], consequences: o.fields.Consequences,
-    })),
+    proposal: d.proposal.text,
+    options: d.packet.options.map((o) => ({ id: o.id, label: o.label, summary: o.summary, detail: o.detail || null })),
     context: {
-      product: d.context.parts.Product, constraints: d.context.parts.Constraints, evidence: d.context.parts.Evidence, uncertainties: d.context.parts.Uncertainties,
+      text: d.context.body || null,
       excerpts: excerpts.map((e) => ({ source: e.source, revision: e.revision, verified: e.verified, text: e.text })),
       refined_vision: visionText === null ? null : { revision: docRevision(visionText), text: visionText },
     },
@@ -426,7 +438,7 @@ export function openDecision(root, id) {
   if (!DECISION_ID_RE.test(id)) throw new UsageError('decision IDs look like D-0001');
   const d = readDecision(root, id);
   if (!d) throw new ContextError(`${DECISIONS_DIR}/${id}.md does not exist`);
-  if (d.problems.length) throw new ContextError(`${id} is not ready to present: ${d.problems.join('; ')}`);
+  if (d.problems.length || d.presentation.length) throw new ContextError(`${id} is not ready to present: ${[...d.problems, ...d.presentation].join('; ')}`);
   if (d.status !== 'open') throw new ContextError(`${id} has Status ${d.status}; set Status: open when the packet is final`);
   const logged = latestPacket(root, id);
   if (logged?.packet_hash === d.hash) return { packet: logged, already: true };
@@ -1160,7 +1172,10 @@ export function validateCeoRecords(root) {
       const strict = ['open', 'decided', 'delegated'].includes(d.status);
       for (const p of d.problems) (strict ? err : warn)(rel, null, p);
       const latest = latestPacket(root, d.id);
-      if (d.status === 'open' && latest?.packet_hash === d.hash && packetAnswer(latest, outcomes(root), loadLedger(root)).answer) {
+      const alreadyPresented = latest && latest.packet_hash === d.hash;
+      const answered = latest && packetAnswer(latest, outcomes(root), loadLedger(root)).answer;
+      if (d.status === 'open' && !answered) for (const p of d.presentation) (alreadyPresented ? warn : err)(rel, null, p);
+      if (d.status === 'open' && alreadyPresented && answered) {
         warn(rel, null, `${d.id} is answered, but its Status is still open; set Status: decided and record the human's rationale`);
       }
       if (d.status === 'decided' && !outcomes(root).some((o) => o.decision === d.id) && !resolvedDecisions(root).some((r) => r.decision === d.id && r.outcome)) {
