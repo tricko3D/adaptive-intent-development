@@ -1,0 +1,43 @@
+# Shadow predictors of the human's decisions. They predict only: neither one presents, recommends or decides.
+# Each prediction-eligible decision's frozen payload (`solo decision payload <ID>`) goes byte for byte to every
+# predictor configured here, before the human sees the decision. A slot that is absent, null or `enabled: false`
+# takes no part. A predictor that fails, times out or answers invalidly is recorded as such; the human still decides.
+#
+# Transports:
+#   claude   the CEO's model, run as a fresh `claude -p` with no tools, settings, plugins, MCP servers, CLAUDE.md,
+#            memory or session history, in an empty directory. Needs `model`; `effort` is optional.
+#   command  a program you run: [program, arg, ...]. It reads the request on stdin, writes the response on stdout.
+#   http     POST the request as JSON to `url`. `headers` maps a header name to the environment variable holding its
+#            value, so secrets never live in this file.
+#
+# Request (identical for every predictor):
+#   {"protocol": "solo-predict/1", "payload_hash": "sha256:...", "payload": {...the canonical payload...}}
+#
+# Response:
+#   {"protocol": "solo-predict/1",            optional
+#    "payload_hash": "sha256:...",           optional; must match when given
+#    "status": "ok" | "error" | "incompatible",
+#    "selected": "<option id>",              required when ok
+#    "probabilities": {"<option id>": 0.905, ...},   optional; one per option, summing to 1
+#    "probability_kind": "native" | "self-reported", required with probabilities
+#    "confidence": 0.873,                    optional, reported separately from the probabilities
+#    "confidence_kind": "native" | "self-reported",  required with confidence
+#    "model": {"id": "...", "version": "..."},       required when ok
+#    "config": {...},      optional; settings that change predictions (quantization, weights hash, temperature).
+#                          A change of model, version or config starts a new evaluation cohort.
+#    "metadata": {...},    optional; anything else worth keeping (architecture, parameters, engine version)
+#    "telemetry": {"input_tokens": 812, "output_tokens": 0, "latency_ms": 41, "cost_usd": 0.0},   optional
+#    "error": {"message": "..."}}            with status error or incompatible (for example, payload too long)
+#
+# Adapting a model's native API to this contract is the external service's job. timeout_seconds is at most 300.
+ceo:
+  transport: claude
+  model: opus
+  timeout_seconds: 180
+external: null
+# external:
+#   transport: http
+#   url: http://127.0.0.1:8765/predict
+#   headers:
+#     Authorization: SOLO_EXTERNAL_PREDICTOR_AUTH
+#   timeout_seconds: 60

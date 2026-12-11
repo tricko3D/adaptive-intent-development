@@ -1,6 +1,6 @@
 # CEO, unified lifecycle and calibrated decision authority: implementation direction
 
-Status: direction agreed 2026-12-11 (D-001 to D-015); phases 1–4 implemented in SoloFactory 0.12.0, not yet exercised on DeltaPad (§14). Inputs: `vision.md` (original intent), `decisions.md` (why), and an audit of SoloFactory 0.11.0 on `main` (`c027e07`). Nothing here is implemented yet. Illustrative numbers stay illustrative; every threshold is a measured value the human approves later.
+Status: direction agreed 2026-12-11 (D-001 to D-016); phases 1–4 implemented in SoloFactory 0.12.0, dual shadow prediction (D-016) in 0.13.0, not yet exercised on DeltaPad (§14, §15). Inputs: `vision.md` (original intent), `decisions.md` (why), and an audit of SoloFactory 0.11.0 on `main` (`c027e07`). Nothing here is implemented yet. Illustrative numbers stay illustrative; every threshold is a measured value the human approves later.
 
 **Acceptance criterion:** the human interacts with SoloFactory primarily as a product owner and user (D-002). Everything below is judged by whether it removes engineering-process work from the human without weakening an invariant.
 
@@ -37,7 +37,7 @@ depth 1  ├─ Product Manager ..................... manager
 depth 2  │  ├─ Product Analyst per feature batch .. leaf
 depth 2  │  ├─ QA Lead per feature batch .......... leaf
 depth 2  │  └─ researcher ......................... leaf
-depth 1  └─ predictor (§6), researcher .......... leaf
+depth 1  └─ researcher .......................... leaf
 ```
 
 - Today the CTO is the main session and the tree reaches two levels below it. Here the CTO becomes a depth-1 agent and reports to the CEO, not to you.
@@ -122,6 +122,8 @@ Contradictions this resolves: `product-analyst` lines 35, 45 and 56; `product-ma
 **Not prediction-eligible:** `setup` configuration, access requests, and anything non-delegable (§8). These keep their recommendations, so the human gets advice where calibration doesn't apply.
 
 ## 6. Prediction and ground truth
+
+*Superseded in part by D-016 (§15): predictions now come from runtime-invoked shadow predictors given a frozen payload, not from a `predictor` agent. The ground-truth and ordering rules below still hold.*
 
 **Order is the impartiality mechanism: present-then-predict.**
 
@@ -289,7 +291,7 @@ Release as SoloFactory 0.12 (phase 1), 0.13 (phase 2), and so on.
 
 ## 13. Decisions
 
-Settled by the human: D-001 to D-004 and D-007 to D-014 (`decisions.md`). D-005 and D-006 are superseded by D-014.
+Settled by the human: D-001 to D-004 and D-007 to D-016 (`decisions.md`). D-005 and D-006 are superseded by D-014.
 
 Deliberately left for later, all measured values approved with a future `delegation`:
 - calibration cut-offs, minimum sample and lower-bound level;
@@ -332,3 +334,19 @@ These are the questions for the DeltaPad evaluation.
 - Delegation and outcome capture need the plugin's hooks, and fail closed elsewhere.
 - Corrective/voluntary classification without a trailer is a heuristic: "suspected corrective" near a defect.
 
+
+## 15. Independent dual-model prediction (D-016, SoloFactory 0.13.0)
+
+**Flow for one decision** (DeltaPad: "what happens to the rest of a stroke when you erase across it?"):
+
+1. The Product Analyst writes D-0007 with its packet and a `## Context`: DeltaPad is a handwriting notebook; every erase can be undone; the human once said "it should feel like paper", quoted under Evidence; the eraser section of the PFS, quoted under Excerpts. `Evaluation: preference-application`.
+2. `solo decision open D-0007` checks the excerpt against the PFS file, adds the refined vision and the human's earlier eraser decisions with their rationale, and freezes the payload as `payloads/<sha256>.json`.
+3. The CEO runs `solo decision predict D-0007`. The hook sends the same bytes to the CEO model (a fresh `claude -p` with no tools, in an empty directory) and to the external model's endpoint. Both records land in separate sealed logs. The CEO sees only `ceo: recorded`, `external: timeout`.
+4. The hook now lets the CEO present the packet. The human picks "Split into two pieces"; the hook records it.
+5. `solo calibration` scores each predictor in its own cohort, and the pair on matched decisions. Here the external model's timeout is counted as missing, not dropped.
+
+**Evaluation report:** per predictor and cohort: accuracy by category and evaluation class; Brier score, log loss and skill where a full distribution exists; ECE, reliability, precision, coverage and Clopper–Pearson bounds for the selected option's probability and for reported confidence separately; false approval and rejection rates; latency, cost and token telemetry; availability per payload. Matched comparison: agreement rate, accuracy when the two agree, and who was right when they disagree. Excluded decisions (assisted, revised) and missing predictions (unpredicted, failed, late, rewritten) are counted.
+
+**Verified:** 138 automated tests, including identical request bytes for both predictors, the CEO model's isolation flags and empty working directory, no prediction or evaluation fields in any payload, exclusion of the decision's revision chain from its history, refusal to predict after an answer (including a ledger approval recorded first), the presentation gate, sealing, forged-record restoration, and the comparative metrics. A live run with Claude Code 2.1.332 dispatched a real `claude -p` prediction through the hook: about 2.8 s and about $0.01, with probability and confidence recorded separately.
+
+**Not yet verified:** a real external model; the full interactive loop in a live CEO session; the hook's 330 s timeout under a slow predictor in Claude Code itself.

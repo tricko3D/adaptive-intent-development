@@ -4,14 +4,15 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
-  APPEND_ONLY_FILES, APPROVAL_USES_FILE, BUILD_ROLES, HOOK_WRITTEN_FILES, LEDGER_FILES, MIRROR_FILE_RE, OPERATION_LOG, PREDICTIONS_FILE, REMOTE_TRACKERS, STATE_DIR,
+  APPEND_ONLY_FILES, APPROVAL_USES_FILE, BUILD_ROLES, CEO_DIR, HOOK_WRITTEN_FILES, LEDGER_FILES, MIRROR_FILE_RE, OPERATION_LOG, PREDICTION_FILES, REMOTE_TRACKERS, STATE_DIR,
   SWARM_FILE, WORKER_REPORT_RE, WORKTREES_DIR, appendOperationEvent, completionProblems, consumeApproval, isAidProject, isTrackerWrite, operationState, parseYaml,
-  readIssueTracker, resolveApproval, syncGitHubIssues,
+  readIssueTracker, resolveApproval, syncGitHubIssues, ContextError,
 } from './solo-lib.mjs';
 import {
-  appendLog, baseAgentType, captureOutcomes, exerciseDelegation, latestPacket, presentationProblems, readDecision, recordAgentCommits, recordAgentStart,
-  refTips, skillDecision, spawnDecision, stampPredictions, validateAll,
+  appendLog, baseAgentType, captureOutcomes, configuredSlots, exerciseDelegation, latestPacket, presentationProblems, readDecision, recordAgentCommits,
+  recordAgentStart, refTips, skillDecision, slotAttempts, spawnDecision, stampPredictions, validateAll,
 } from './solo-ceo.mjs';
+import { dispatchPredictions } from './solo-predict.mjs';
 
 const block = (msg) => { process.stderr.write(`SoloFactory: ${msg}\n`); process.exit(2); };
 const allow = () => process.exit(0);
@@ -196,13 +197,14 @@ function verifyLedgerUnchanged() {
   if (!reverted.length) return snapshot;
   const detail = reverted.map((r) => `${r.file}${r.discarded === null ? ' (deleted)' : `:\n${r.discarded.slice(-2000)}`}`).join('\n');
   block(`a protected SoloFactory record (${reverted.map((r) => r.file).join(', ')}) changed while your Bash command ran, so SoloFactory restored it to its state before the command. `
-    + 'Only the human grants approvals (solo approve); only the SoloFactory hook records approval uses, answers, delegated decisions, the agent tree and agent commits; predictions and packets are append-only. '
+    + 'Only the human grants approvals (solo approve); only the SoloFactory hook records approval uses, answers, predictions, delegated decisions, the agent tree and agent commits; packets are append-only. '
     + 'If the human recorded an approval at that moment, or a git operation such as checkout or pull changed the ledger, '
     + `tell the human; they must redo that change themselves. Discarded content:\n${detail}`);
 }
 
 const SOLO_COMMAND = String.raw`(?:solo|solo-check|\S*solo-check\.mjs|node\s+\S*solo-check\.mjs)`;
-const PREDICTOR_COMMAND = new RegExp(String.raw`^\s*${SOLO_COMMAND}\s+decision\s+(?:predict|history)\b[^;&|\x60$<>\n]*$`);
+const PREDICT_COMMAND = new RegExp(String.raw`^\s*${SOLO_COMMAND}\s+decision\s+predict\s+(D-\d{4,})(?:\s+--json)?\s*$`);
+const MENTIONS_PREDICT = new RegExp(String.raw`${SOLO_COMMAND}\s+decision\s+predict\b`);
 const DECIDE_COMMAND = new RegExp(String.raw`(?:^|[\s;&|(])${SOLO_COMMAND}\s+decision\s+decide\s+(D-\d{4,})\b`);
 
 function gateSpawn(ti) {
@@ -221,27 +223,39 @@ function gatePresentation(ti) {
     if (!/^D-\d{4,}$/.test(q.header ?? '')) continue;
     if (agentId) block(`${q.header}: only the main session presents decisions to the human; end your turn with the decision ID instead.`);
     const packet = latestPacket(root, q.header);
-    if (!packet) block(`${q.header} has no opened packet; run "solo-check decision open ${q.header}" first, then have the predictor record its prediction.`);
+    if (!packet) block(`${q.header} has no opened packet; run "solo-check decision open ${q.header}" first, then "solo decision predict ${q.header}".`);
     const problems = presentationProblems(packet, q, readDecision(root, q.header)?.hash ?? null);
     if (problems.length) block(`${q.header} must be presented exactly as its neutral packet: ${problems.join('; ')}.`);
+    const undispatched = configuredSlots(root).filter((slot) => !slotAttempts(root, slot, packet.payload_hash).attempts.length);
+    if (undispatched.length) block(`${q.header}: the ${undispatched.join(' and ')} predictor(s) must record a prediction, or their failure, before the human sees the decision. Run "solo decision predict ${q.header}" on its own first.`);
   }
 }
 
 function gateSealedRead(ti) {
   const p = ti.file_path ?? ti.path ?? '';
   if (typeof p !== 'string' || !p) return;
-  const sealed = join(root, PREDICTIONS_FILE);
   const target = resolvedTarget(p).abs;
-  const searchesSealedFolder = input.tool_name !== 'Read' && sameFile(target, dirname(sealed));
-  if (agentType !== 'predictor' && (sameFile(target, sealed) || searchesSealedFolder)) {
+  const searchesSealedFolder = input.tool_name !== 'Read' && sameFile(target, join(root, CEO_DIR));
+  if (PREDICTION_FILES.some((f) => sameFile(target, join(root, f))) || searchesSealedFolder) {
     block('predictions are sealed until the human answers; "solo-check decision history" shows resolved ones, "solo-check calibration" the results.');
   }
 }
 
-function gateCeoCommands(command) {
-  if (agentType === 'predictor' && !PREDICTOR_COMMAND.test(command)) {
-    block('the predictor may only run "solo-check decision predict <ID> --probabilities <JSON>" or "solo-check decision history", one command at a time.');
+async function gatePredict(command) {
+  const predict = command.match(PREDICT_COMMAND);
+  if (!predict) {
+    if (MENTIONS_PREDICT.test(command)) block('run "solo decision predict <ID>" as a command of its own, with nothing before or after it.');
+    return;
   }
+  if (agentId) block('only the CEO, in the main session, dispatches predictions.');
+  try { await dispatchPredictions(root, predict[1], { write: hookAppend }); } catch (e) {
+    if (e instanceof ContextError) block(e.message);
+    throw e;
+  }
+}
+
+async function gateCeoCommands(command) {
+  await gatePredict(command);
   const decide = command.match(DECIDE_COMMAND);
   if (!decide) return;
   if (agentId) block('only the CEO, in the main session, exercises delegated authority.');
@@ -251,7 +265,7 @@ function gateCeoCommands(command) {
   block(`${decide[1]} cannot be decided under delegation: ${r.eligibility.reasons.join('; ')}. Present it to the human.`);
 }
 
-function preToolUse() {
+async function preToolUse() {
   const tool = input.tool_name;
   const ti = input.tool_input ?? {};
   try {
@@ -260,7 +274,7 @@ function preToolUse() {
     if (tool === 'AskUserQuestion') { gatePresentation(ti); return; }
     if (['Read', 'Grep', 'Glob'].includes(tool)) { gateSealedRead(ti); return; }
     if (tool === 'Bash') {
-      gateCeoCommands(String(ti.command ?? ''));
+      await gateCeoCommands(String(ti.command ?? ''));
       gateTrackerWrites(String(ti.command ?? ''));
       gateInteropInvocations(String(ti.command ?? ''));
       snapshotLedger();
@@ -327,9 +341,6 @@ function recordStop(report) {
 
 function subagentStop() {
   const message = String(input.last_assistant_message ?? '');
-  if (agentType === 'predictor' && !input.stop_hook_active && !/^\s*recorded D-\d{4,}\s*$/i.test(message)) {
-    block('end with exactly one line, "recorded <ID>": your prediction, the likely option and your reasoning stay sealed from the agent that presents the decision.');
-  }
   const reported = message.match(WORKER_REPORT_RE);
   if (!existsSync(join(root, OPERATION_LOG))) { recordStop(reported ? reported[1].toLowerCase() : null); allow(); }
   const assignment = operationState(root).byAgent(input.agent_id);
@@ -361,7 +372,7 @@ function stop() {
   block(`SoloFactory records failed validation (${errors.length} error(s)). Fix them, or report them to the human as blocked; do not report this work as complete or verified while they stand.\n${shown}`);
 }
 
-if (mode === 'pre-tool-use') preToolUse();
+if (mode === 'pre-tool-use') await preToolUse();
 else if (mode === 'post-tool-use') postToolUse();
 else if (mode === 'stop') stop();
 else if (mode === 'subagent-stop') { try { subagentStop(); } catch (e) { block(`hook error while checking a worker's stop: ${e.message}`); } }

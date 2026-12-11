@@ -21,7 +21,7 @@ The human owns the product vision, intent, authority, acceptance and shipment, a
 | QA Engineer | `qa-engineer` | Exploratory runtime verification, replay evidence and the Verified Feature Spec | A Tech Lead, the CTO, or the human | Whoever started it |
 | Platform Engineer | `platform-engineer` | Cross-run harness improvement proposals and their evaluation plans | The human | The human |
 
-Two read-only helpers hold no role: the **predictor** (started only by the CEO; it predicts how the human will answer one decision and seals the prediction) and the **researcher** (started by the CEO or the Product Manager; it investigates one question with sources).
+One read-only helper holds no role: the **researcher** (started by the CEO or the Product Manager; it investigates one question with sources). The shadow predictors are not agents or roles either: the runtime invokes them with a decision's frozen payload and nothing else, and they hold no authority (`.agent-dev/predictors.yaml`).
 
 Roles are logical responsibilities, not mandatory agent instances. Record a role by its skill name wherever a record names one, for example `agent_role` in `friction.csv`.
 
@@ -59,10 +59,10 @@ If the host cannot isolate an independent role, label the result degraded and bl
      │                    ├ Reviewer, QA Engineer (review assignments)
      │                    └ Product Analyst (refinement drafters)
      ├─ Product Manager ─── Product Analyst, QA Lead, researcher
-     └─ predictor, researcher
+     └─ researcher
   ```
 
-  Developers, Reviewers, QA Engineers, Product Analysts, QA Leads, predictors and researchers never start agents. When the human invokes a role directly (`/solo:tech-lead`, for example), their session holds that role and starts what the role may start.
+  Developers, Reviewers, QA Engineers, Product Analysts, QA Leads and researchers never start agents. When the human invokes a role directly (`/solo:tech-lead`, for example), their session holds that role and starts what the role may start.
 - **Bounded depth.** The tree is three levels below the human's session at most. A deeper tree is a change to the runtime's table and to the host's nesting limit together, never an agent's choice. With `dispatch: central`, Tech Leads start no agents either and report the review or help they need to the CTO.
 - **Role handoff is not delegation.** The CEO never takes a manager's role in its own context; it starts or resumes the manager. Only the `accept` capability runs in the main session, because acceptance is the human's.
 - **How managers wait.** Claude Code delivers a background agent's completion to the main session, not to the agent that started it, and only the main session can schedule wake-ups. So the CTO starts Tech Leads in the background and the CEO forwards each completion to the CTO with one line, using the agent tree the hook records (`solo-check swarm --agent`), and keeps the operation's heartbeat. The Product Manager and Tech Leads start their children as foreground waves, several at once, and judge every result before the next wave.
@@ -72,7 +72,7 @@ If the host cannot isolate an independent role, label the result degraded and bl
 ## Reporting and escalation
 
 - **Report to the delegator.** A delegated agent returns a compact report to whoever started it: the outcome, evidence paths, decisions and access needed, and discoveries outside its scope. It never addresses the human while it has a delegator; only the main session speaks to the human. A question for the human travels up as a decision record (`.agent-dev/decisions/D-NNNN.md`): the agent ends its turn with `WAITING ON D-NNNN`, and is resumed with the answer.
-- **Single writers.** The Tech Lead of a run is the only writer of its run plan, event log, friction rows and issue tracker writes; others report to it. The CTO writes the operation log, only through `solo-check operation`. The human alone writes the approval ledger. Only the runtime writes the human's answers, delegated decisions, the agent tree and the record of agent commits.
+- **Single writers.** The Tech Lead of a run is the only writer of its run plan, event log, friction rows and issue tracker writes; others report to it. The CTO writes the operation log, only through `solo-check operation`. The human alone writes the approval ledger. Only the runtime writes the human's answers, the predictions, delegated decisions, the agent tree and the record of agent commits.
 - **Escalate up the chain, resolve at the lowest level.** Developer, Reviewer and QA Engineer escalate to their Tech Lead; a Tech Lead to the CTO; Product Analysts and QA Leads to the Product Manager; the CTO and the Product Manager to the CEO, which presents to the human; the platform roles to the human. Resolve everything inside the delegated authority where it arises. Only what needs the human's authority reaches the human: intent, scope, behaviour, risk acceptance, budgets, access, judgment checks, acceptance and shipment, batched with the command that records each decision.
 
 - **Accountability.** The CEO answers to the human for the whole organization: a failure introduced by any role counts against organizational trust. Root-cause attribution still goes to the Platform Engineer to improve the factory; it removes no accountability.
@@ -86,8 +86,9 @@ If the host cannot isolate an independent role, label the result degraded and bl
 | `.agent-dev/refined-vision.md`, `.agent-dev/mission.md`, `.agent-dev/backlog.yaml`, `.agent-dev/contracts/` drafts | Product Manager |
 | `.agent-dev/decisions/D-NNNN.md` | The role that frames the decision |
 | `.agent-dev/delegation.yaml` draft | CEO; it binds only once the human approves it |
-| `.agent-dev/ceo/packets.jsonl`, `.agent-dev/ceo/predictions.jsonl` (append-only) | `solo-check decision open` and the predictor's `solo-check decision predict` |
-| `.agent-dev/ceo/outcomes.jsonl`, `prediction-stamps.jsonl`, `delegated-decisions.jsonl`, `swarm.jsonl`, `agent-commits.jsonl` | The plugin hook only |
+| `.agent-dev/predictors.yaml` | The human (`setup` drafts it) |
+| `.agent-dev/ceo/packets.jsonl` (append-only), `.agent-dev/ceo/payloads/` (content-addressed) | `solo-check decision open` |
+| `.agent-dev/ceo/predictions-ceo.jsonl`, `predictions-external.jsonl`, `predictor-inputs/`, `outcomes.jsonl`, `prediction-stamps.jsonl`, `delegated-decisions.jsonl`, `swarm.jsonl`, `agent-commits.jsonl` | The plugin hook only |
 | `.features/<id>/planned.md`, feature issues, glossary, ADRs | Product Analyst |
 | `.features/<id>/verification.md` | QA Lead |
 | `.agent-dev/runs/<run-id>/`, the run's issues, friction rows and harness-mechanism entries, the delivery report | Tech Lead |

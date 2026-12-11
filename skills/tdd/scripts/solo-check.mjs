@@ -13,11 +13,11 @@ import {
   SUPERVISION_ACTIONS, assignWork, attachWorker, backlogReport, integrateItem, ledgerRoot, operationStatus, releaseAssignment, setPaused, superviseWorker, ContextError, FEATURES_DIR, FORMAT_VERSION, UsageError, acceptanceReport,
   aggregateMetrics, currentRevision, docRevision, evaluateApproval, gitTreeState, isGitRevision, loadLedger, MIN_NODE_MAJOR, findProjectRoot,
   formatProblem, isAidProject, newApprovalId, projectClaudeSettings, recordCheck, resolveApproval, staleClaims, syncGitHubIssues, validateProject,
-  DELEGATION_FILE, REFINED_VISION_FILE,
+  DELEGATION_FILE, PREDICTOR_SLOTS, REFINED_VISION_FILE,
 } from './solo-lib.mjs';
 import {
-  calibrationReport, decisionEligibility, delegatedLog, delegationStatus, impactReport, latestPacket, lifecycleReport, nextDecisionId, openDecision,
-  predictDecision, provenanceReport, resolvedDecisions, swarmState, trustReport, validateAll,
+  calibrationReport, decisionEligibility, delegatedLog, delegationStatus, impactReport, latestPacket, lifecycleReport, nextDecisionId, openDecision, packets,
+  predictionStatus, provenanceReport, readPayload, resolvedDecisions, swarmState, trustReport, validateAll,
 } from './solo-ceo.mjs';
 
 export const EXIT = { OK: 0, FINDINGS: 1, USAGE: 2, CONTEXT: 3 };
@@ -127,26 +127,32 @@ const COMMANDS = {
       + `affects, following typed dependencies. Read-only.\n\n${ROOT_HELP}\n${JSON_HELP}`,
   },
   decision: {
-    summary: 'decision packets: next-id, open, predict, decide, status, history',
+    summary: 'decision packets: next-id, open, payload, predict, decide, status, history',
     usage: 'decision SUBCOMMAND [ID] [options] [--root DIR] [--json]',
-    options: ['probabilities', 'model', 'root', 'json'], positionals: 2,
-    help: () => 'Neutral decision packets and the CEO\'s sealed predictions.\n\n'
+    options: ['revision', 'root', 'json'], positionals: 2,
+    help: () => 'Neutral decision packets, their frozen payloads and the shadow predictions.\n\n'
       + '  next-id                         the next free decision ID\n'
-      + '  open ID                         log the packet of a decision record whose Status is open, binding its text\n'
-      + '  predict ID --probabilities JSON [--model ID]\n'
-      + '                                  the predictor only: record a probability for every option; prints only "recorded"\n'
+      + '  open ID                         freeze a decision record whose Status is open: log its packet and store the\n'
+      + '                                  canonical payload every predictor receives (context, excerpts, history)\n'
+      + '  payload ID [--revision N]       print the payload exactly as the predictors receive it\n'
+      + '  predict ID                      run on its own: the SoloFactory hook sends the payload to every configured\n'
+      + '                                  predictor and records the results; prints only whether each one answered\n'
       + '  decide ID                       print the CEO decision the SoloFactory hook recorded under delegation; exit 1 if none\n'
       + '  status ID                       whether ID could be decided under delegation now, and why not\n'
-      + '  history                         resolved decisions with their predictions, for the predictor\'s context\n\n'
+      + '  history                         answered decisions with each predictor\'s result\n\n'
       + `${ROOT_HELP}\n${JSON_HELP}`,
   },
   calibration: {
-    summary: 'how well the CEO\'s sealed predictions match the human\'s neutral answers',
+    summary: 'how well each shadow predictor matches the human\'s neutral answers, per cohort and side by side',
     usage: 'calibration [--root DIR] [--json]',
     options: ['root', 'json'], positionals: 0,
-    help: () => 'Accuracy, Brier score, log loss, reliability bins, skill over a uniform baseline and precision lower bounds\n'
-      + 'at confidence cutoffs, per category, from runtime-captured answers only. Assisted, unpredicted and late\n'
-      + `predictions are excluded and counted. Read-only.\n\n${ROOT_HELP}\n${JSON_HELP}`,
+    help: () => 'For each predictor (ceo, external) and each cohort of model, version, configuration, task and context\n'
+      + 'policy: accuracy; Brier score, log loss and skill where it gave probabilities; calibration of the selected\n'
+      + 'option\'s probability and of its reported confidence, separately; precision, coverage and Clopper-Pearson\n'
+      + 'lower bounds at cutoffs; false approvals and rejections; by category and by evaluation class; latency, cost\n'
+      + 'and availability. Then the matched comparison on decisions both predicted from the same payload, including\n'
+      + 'where they disagree. Runtime-captured answers only; assisted, revised, unpredicted, failed and late\n'
+      + `predictions are counted as excluded, never dropped. Read-only.\n\n${ROOT_HELP}\n${JSON_HELP}`,
   },
   delegation: {
     summary: 'whether the CEO\'s delegated authority is in force, with trust and every revocation',
@@ -655,14 +661,28 @@ function cmdDecision(opts) {
   if (sub === 'open') {
     needId();
     const r = run(() => openDecision(root, id));
-    print(opts, r.packet, `${r.already ? 'already open' : 'opened'} ${id} @ ${r.packet.packet_hash}; present it with header "${id}", the question and options exactly as logged, and "Need a recommendation" last`);
+    print(opts, r.packet, `${r.already ? 'already open' : 'opened'} ${id}, payload revision ${r.packet.payload_revision ?? '?'} (${r.packet.payload_hash ?? 'no payload'}); `
+      + `run "solo decision predict ${id}" on its own, then present it with header "${id}", the question and options exactly as logged, and "Need a recommendation" last`);
+    return;
+  }
+  if (sub === 'payload') {
+    needId();
+    const mine = packets(root).filter((p) => p.decision === id);
+    const packet = opts.revision === undefined ? mine.at(-1) : mine.find((p) => String(p.payload_revision) === String(opts.revision));
+    if (!packet?.payload_hash) die(`${id} has no payload${opts.revision === undefined ? '' : ` at revision ${opts.revision}`}; open it first`, EXIT.FINDINGS);
+    const { text } = run(() => readPayload(root, packet.payload_hash));
+    process.stdout.write(opts.json ? `${text}\n` : `${JSON.stringify(JSON.parse(text), null, 2)}\n`);
     return;
   }
   if (sub === 'predict') {
     needId();
-    if (!opts.probabilities) die('predict needs --probabilities');
-    const r = run(() => predictDecision(root, id, { probabilities: opts.probabilities, model: opts.model ?? null }));
-    print(opts, r, 'recorded');
+    const r = run(() => predictionStatus(root, id));
+    if (!r.predictors.length) { print(opts, r, `no predictors are configured in .agent-dev/predictors.yaml; ${id} goes to the human unpredicted`); return; }
+    print(opts, r, r.predictors.map((p) => `${p.slot}: ${p.status}`).join('\n'));
+    if (r.predictors.some((p) => !p.dispatched)) {
+      process.stderr.write(`${PROG}: predictions are dispatched by the SoloFactory hook when this command runs on its own in Claude Code with the plugin\n`);
+      exit(EXIT.FINDINGS);
+    }
     return;
   }
   if (sub === 'decide') {
@@ -684,23 +704,43 @@ function cmdDecision(opts) {
   }
   if (sub === 'history') {
     const r = resolvedDecisions(root).filter((x) => x.outcome);
-    print(opts, r, r.map((x) => `${x.decision} [${x.kind}/${x.category ?? 'uncategorized'}${x.counts ? '' : `, ${x.exclusion}`}] ${x.question} -> ${x.outcome.answer}`
-      + `${x.prediction ? ` (predicted ${x.prediction.top} at ${pct(x.prediction.p_top)})` : ''}`).join('\n') || 'no resolved decisions');
+    const slot = (x, s) => {
+      const p = x.predictions[s];
+      return p.status === 'ok' ? `${s} ${p.selected}${p.p_selected === null ? '' : ` p ${pct(p.p_selected)}`}${p.confidence === null ? '' : ` conf ${pct(p.confidence)}`}${p.counts ? '' : ` (${p.exclusion})`}` : `${s} ${p.exclusion ?? p.status}`;
+    };
+    print(opts, r, r.map((x) => `${x.decision} [${x.kind}/${x.category ?? 'uncategorized'}/${x.evaluation ?? 'unclassified'}${x.exclusion ? `, ${x.exclusion}` : ''}] ${x.question} -> ${x.outcome.answer}`
+      + `\n  ${PREDICTOR_SLOTS.map((s) => slot(x, s)).join('; ')}`).join('\n') || 'no resolved decisions');
     return;
   }
-  die(`unknown decision subcommand "${sub ?? ''}"; use next-id, open, predict, decide, status or history`);
+  die(`unknown decision subcommand "${sub ?? ''}"; use next-id, open, payload, predict, decide, status or history`);
 }
 
 function cmdCalibration(opts) {
   const r = calibrationReport(projectRoot(opts));
-  const block = (name, s) => [
-    `${name}: n ${s.n}, accuracy ${pct(s.accuracy)}, Brier ${pct(s.brier)} (uniform ${pct(s.brier_uniform)}), skill ${pct(s.skill)}, log loss ${pct(s.log_loss)}, ECE ${pct(s.ece)}`,
-    ...s.coverage.filter((c) => c.n).map((c) => `  confidence >= ${c.cutoff}: ${c.correct}/${c.n} correct, precision ${pct(c.precision)}, ${Math.round(r.confidence_level * 100)}% lower bound ${pct(c.lower_bound)}`),
+  const level = `${Math.round(r.confidence_level * 100)}%`;
+  const signal = (name, c) => (c.n ? [
+    `    ${name}: n ${c.n}, ECE ${pct(c.ece)}`,
+    ...c.thresholds.filter((t) => t.n).map((t) => `      >= ${t.cutoff}: ${t.correct}/${t.n} correct, coverage ${pct(t.coverage)}, precision ${pct(t.precision)}, ${level} lower bound ${pct(t.lower_bound)}`),
+  ] : [`    ${name}: not reported`]);
+  const summary = (s) => [
+    `    n ${s.n}, accuracy ${pct(s.accuracy)}${s.probabilistic ? `, Brier ${pct(s.brier)} (uniform ${pct(s.brier_uniform)}), skill ${pct(s.skill)}, log loss ${pct(s.log_loss)}` : ', no probability distributions'}`,
+    ...signal('probability of the selected option', s.calibration.p_selected),
+    ...signal('reported confidence', s.calibration.confidence),
+    ...(s.approvals ? [`    approvals: ${s.approvals.n}, false approvals ${s.approvals.false_approvals} (rate ${pct(s.approvals.false_approval_rate)}), false rejections ${s.approvals.false_rejections} (rate ${pct(s.approvals.false_rejection_rate)})`] : []),
+    `    latency ms (model, harness): ${pct(s.cost_latency.model_latency_ms.median)}, ${pct(s.cost_latency.harness_latency_ms.median)} median; cost ${s.cost_latency.cost_usd.n ? `$${s.cost_latency.cost_usd.total.toFixed(4)} over ${s.cost_latency.cost_usd.n}` : 'not reported'}`,
+    ...Object.entries(s.by_evaluation).map(([k, v]) => `    ${k}: n ${v.n}, accuracy ${pct(v.accuracy)}`),
+    ...Object.entries(s.by_category).map(([k, v]) => `    category ${k}: n ${v.n}, accuracy ${pct(v.accuracy)}`),
   ];
   const lines = [
-    `resolved: ${r.resolved}; counted: ${r.counted}; excluded: ${Object.entries(r.excluded).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`,
-    ...block('overall', r.overall),
-    ...Object.entries(r.by_category).flatMap(([c, s]) => block(c, s)),
+    `answered: ${r.answered}; neutral and in scope: ${r.eligible}; excluded: ${Object.entries(r.excluded).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`,
+    ...Object.entries(r.predictors).flatMap(([slot, p]) => [
+      `${slot}: ${p.counted}/${p.eligible} counted; missing: ${Object.entries(p.missing).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}; `
+        + `availability: ${p.availability.succeeded}/${p.availability.payloads} payloads answered (${Object.entries(p.availability.attempts).map(([k, v]) => `${k} ${v}`).join(', ') || 'no attempts'})`,
+      ...p.cohorts.flatMap((c) => [`  cohort ${c.cohort} (${c.model?.id ?? '?'} ${c.model?.version ?? ''})`, ...summary(c)]),
+    ]),
+    ...r.matched.map((m) => `matched ${Object.values(m.cohorts).join(' vs ')}: n ${m.n}, accuracy ${Object.entries(m.accuracy).map(([k, v]) => `${k} ${pct(v)}`).join(', ')}, `
+      + `agreement ${pct(m.agreement_rate)}, accuracy when agreeing ${pct(m.when_agree.accuracy)}, disagreements ${m.when_disagree.n} `
+      + `(${Object.entries(m.when_disagree.correct).map(([k, v]) => `${k} right ${v}`).join(', ')}, neither ${m.when_disagree.neither})`),
     ...r.limits,
   ];
   print(opts, r, lines.join('\n'));

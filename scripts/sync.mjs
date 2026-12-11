@@ -24,8 +24,8 @@ const common = {
 // userOnly: the skill must carry `disable-model-invocation: true`; every other skill must not.
 // role: the sentence a role skill's body must start with, right after its frontmatter.
 const skills = {
-  'setup': { userOnly: true, assets: ['issue-tracker-local.md', 'issue-tracker-github.md', 'issue-tracker-gitlab.md', 'domain.md'] },
-  'ceo': { role: 'You are the CEO.', references: ['operation.md'], assets: ['refined-vision.md', 'decision-record.md', 'delegation.yaml', 'mission.md', 'backlog.yaml', 'contract.md'] },
+  'setup': { userOnly: true, assets: ['predictors.yaml', 'issue-tracker-local.md', 'issue-tracker-github.md', 'issue-tracker-gitlab.md', 'domain.md'] },
+  'ceo': { role: 'You are the CEO.', references: ['operation.md'], assets: ['refined-vision.md', 'decision-record.md', 'delegation.yaml', 'predictors.yaml', 'mission.md', 'backlog.yaml', 'contract.md'] },
   'product-manager': { role: 'You are the Product Manager.', references: ['operation.md'], assets: ['refined-vision.md', 'decision-record.md', 'mission.md', 'backlog.yaml', 'contract.md', 'feature-index.md'] },
   'product-analyst': { role: 'You are a Product Analyst.', assets: ['decision-record.md', 'planned-feature-spec.md', 'verified-feature-spec.md', 'feature-index.md', 'run-config.yaml'] },
   'qa-lead': { role: 'You are the QA Lead.', assets: ['decision-record.md', 'verification-strategy.md', 'replay-manifest.yaml'] },
@@ -48,7 +48,7 @@ const notSkills = new Set(['solo-check', 'approval-status', 'long-running', 'tim
   'objective-work', 'awaiting-human', 'human-judgment', 'agent-builds', 'access-request', 'human-decision', 'human-avoidable',
   'human-mechanical', 'environment-limitation', 'capability-request', 'friction-resolved', 'merge_to_integration', 'draft_refinement',
   'refinement-candidates', 'human-intent', 'human-defect-report', 'human-correction', 'human-experiment', 'next-id', 'open-packet', 'draft-mission',
-  'refined-vision', 'decision-record', 'agent-commits', 'non-delegable']);
+  'refined-vision', 'decision-record', 'agent-commits', 'non-delegable', 'preference-recall', 'preference-application', 'judgment-generalization', 'insufficient-evidence']);
 
 const ROLE_SECTIONS = ['Mission and responsibilities', 'Delegated authority', 'Outside your authority', 'Inputs and outputs',
   'Delegation and reporting', 'Escalation', 'Evidence and completion', 'Rationalizations and failure modes'];
@@ -172,7 +172,7 @@ for (const [name, extra] of Object.entries(skills)) {
 }
 
 const agentsDir = join(root, 'agents');
-const agentNames = new Set(['cto', 'product-manager', 'product-analyst', 'qa-lead', 'tech-lead', 'developer', 'reviewer', 'qa-engineer', 'predictor', 'researcher']);
+const agentNames = new Set(['cto', 'product-manager', 'product-analyst', 'qa-lead', 'tech-lead', 'developer', 'reviewer', 'qa-engineer', 'researcher']);
 const foundAgents = existsSync(agentsDir) ? readdirSync(agentsDir).filter((f) => f.endsWith('.md')) : [];
 for (const n of agentNames) if (!foundAgents.includes(`${n}.md`)) errors.push(`agents/${n}.md is missing; the organization's tree needs it`);
 for (const f of foundAgents) {

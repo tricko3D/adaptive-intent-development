@@ -1,5 +1,5 @@
 {
-  "description": "SoloFactory: keep agents from writing the human approval ledger and the runtime's own records, require approval before gated interop tools run and record each use, block manifest edits that loosen tool authority, restore protected records if a Bash command changes them, refresh the GitHub issue mirror after each tracker write, validate SoloFactory records before Claude stops, keep an agent the CTO dispatched from stopping until it reports and any \"done\" matches the evidence in its worktree, let only managers start agents and only matching roles load role skills, record the agent tree and the commits agents create, present decision packets exactly as logged and record the human's answers, seal the CEO's predictions, decide delegated decisions only when the human's delegation allows, and route the human's messages through the CEO. Active only in projects that have .agent-dev/ or .features/.",
+  "description": "SoloFactory: keep agents from writing the human approval ledger and the runtime's own records, require approval before gated interop tools run and record each use, block manifest edits that loosen tool authority, restore protected records if a Bash command changes them, refresh the GitHub issue mirror after each tracker write, validate SoloFactory records before Claude stops, keep an agent the CTO dispatched from stopping until it reports and any \"done\" matches the evidence in its worktree, let only managers start agents and only matching roles load role skills, record the agent tree and the commits agents create, send each decision's frozen payload to the configured shadow predictors and record their predictions before the human sees the decision, present decision packets exactly as logged and record the human's answers, seal the predictions, decide delegated decisions only when the human's delegation allows, and route the human's messages through the CEO. Active only in projects that have .agent-dev/ or .features/.",
   "hooks": {
     "PreToolUse": [
       {
@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/solo-hook.mjs\" pre-tool-use",
-            "timeout": 30,
+            "timeout": 330,
             "onFailure": "block"
           }
         ]

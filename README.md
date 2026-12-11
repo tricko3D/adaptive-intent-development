@@ -60,7 +60,7 @@ SoloFactory runs as a software development team supervised by one human. The hum
 
 | Role | Skill | Started by | Owns |
 |---|---|---|---|
-| CEO | `ceo` | Your messages (routed automatically) | Your single entry point: routing intent across the lifecycle, neutral decision packets, sealed predictions of your decisions, delegated decisions, accountability for the whole organization. |
+| CEO | `ceo` | Your messages (routed automatically) | Your single entry point: routing intent across the lifecycle, neutral decision packets, shadow predictions of your decisions, delegated decisions, accountability for the whole organization. |
 | CTO | `cto` | The CEO, or you | The operation across features: dispatch, supervision, integration, cross-feature dependencies. |
 | Product Manager | `product-manager` | The CEO, or you | Product-wide discovery, the refined vision, the mission and a prioritized, dependency-aware backlog with contracts and ownership for concurrent work. |
 | Product Analyst | `product-analyst` | The Product Manager, the CTO for drafts, or you | Feature intent: Planned Feature Specs, acceptance criteria, delegated authority, task profiles, feature issues. |
@@ -88,7 +88,7 @@ Roles are logical responsibilities, not mandatory agents: one agent may hold com
 
 SoloFactory spends the human's attention on intent, authority, judgment and acceptance, and nothing else. You act as a product owner and user; your requests and changes of direction are product ownership, never counted as friction.
 
-- **Decisions are neutral, and the factory learns your judgment.** In discovery, agents challenge your vision, research alternatives and recommend freely. A formal decision reaches you as a neutral packet: options with evidence, risks, trade-offs and consequences, no recommendation (ask for one and the decision counts as assisted). Before you answer, the CEO's predictor seals a prediction of your answer; the hook records your answer. `solo calibration` measures how well those predictions match you, with honest statistical limits. When the evidence supports it, the CEO may propose that you delegate a narrow category of routine refinement decisions (`.agent-dev/delegation.yaml`, approved with `solo approve --kind delegation --target ceo`). A random share stays a blind audit; one reversal or failed audit, or a drop in trust from defects and corrections, revokes the delegation in full, and the CEO asks you again. Vision, mission, authority, security, budgets, verification, acceptance, deployment and destructive operations are never delegable.
+- **Decisions are neutral, and the factory learns your judgment.** In discovery, agents challenge your vision, research alternatives and recommend freely. A formal decision reaches you as a neutral packet: options with evidence, risks, trade-offs and consequences, no recommendation (ask for one and the decision counts as assisted). Before you answer, the runtime freezes the decision's full context into one payload and sends it, identically, to up to two shadow predictors: the CEO's own model in a fresh, tool-less call, and optionally a decision model you host yourself behind a generic command or HTTP interface (`.agent-dev/predictors.yaml`). Neither sees the other, the evaluations or your answer, and neither has any authority; the hook records your answer. `solo calibration` measures each one per model cohort and side by side, with honest statistical limits. When the evidence supports it, the CEO may propose that you delegate a narrow category of routine refinement decisions (`.agent-dev/delegation.yaml`, approved with `solo approve --kind delegation --target ceo`). A random share stays a blind audit; one reversal or failed audit, or a drop in trust from defects and corrections, revokes the delegation in full, and the CEO asks you again. Vision, mission, authority, security, budgets, verification, acceptance, deployment and destructive operations are never delegable.
 
 - **Friction is fixed where it starts.** When a driver, tool, fixture, diagnostic or environment step fails, slows a build or would need the human, agents find the cause and fix the project-local harness within their delegated authority, prove the fix by rerunning the step, and commit it where the next agent finds it. They never weaken verification, change approval boundaries or permissions, alter approved intent or edit SoloFactory itself; those go through an amendment or the Platform Engineer (`/platform-engineer`).
 - **Access, not errands.** When a fix needs a permission or capability the agent lacks, it asks for that specific access (the exact setting, command or credential scope, and why) rather than asking the human to run a command, copy output or file a draft. Then it resumes the task.
@@ -180,9 +180,9 @@ solo operation status|assign|attach|note|release|integrate|pause|resume [options
                                                    # the CTO's operation bookkeeping (solo operation --help)
 solo lifecycle [--root DIR] [--json]                # what happens next, each action with the manager that owns it (the CEO's routing)
 solo impact (--feature ID | --contract ID) [--root DIR] [--json]   # items, contracts, assignments and verified claims a change touches
-solo decision next-id|open|predict|decide|status|history [ID] [options] [--root DIR] [--json]
-                                                   # neutral decision packets, sealed predictions and delegated decisions
-solo calibration [--root DIR] [--json]              # sealed predictions against your neutral answers: accuracy, Brier, log loss, bounds
+solo decision next-id|open|payload|predict|decide|status|history [ID] [options] [--root DIR] [--json]
+                                                   # neutral decision packets, frozen payloads, shadow predictions, delegated decisions
+solo calibration [--root DIR] [--json]              # each predictor against your neutral answers, per cohort and matched
 solo delegation [--root DIR] [--json]               # whether the CEO's delegation is in force, trust and revocations
 solo provenance [--since REV] [--root DIR] [--json] # product commits by agents, by you (voluntary or corrective) or unknown
 solo swarm [--agent ID] [--root DIR] [--json]       # the agent tree the hook recorded, and each agent's parent
@@ -299,8 +299,12 @@ The layout `solo` reads:
 .agent-dev/refined-vision.md                       # discovery: the approved refined vision; the original stays where you keep it
 .agent-dev/decisions/D-NNNN.md                     # decision records: exploration and the neutral packet (local by default)
 .agent-dev/delegation.yaml                         # your standing delegation to the CEO, once you approve it
+.agent-dev/predictors.yaml                         # the shadow predictors: the CEO's model and an optional external model
 .agent-dev/ceo/packets.jsonl                       # append-only: packets as logged by solo decision open
-.agent-dev/ceo/predictions.jsonl                   # append-only and sealed: the predictor's predictions
+.agent-dev/ceo/payloads/<sha256>.json              # content-addressed: the frozen payload every predictor receives
+.agent-dev/ceo/predictions-ceo.jsonl               # written only by the hook, sealed: the CEO model's predictions and failures
+.agent-dev/ceo/predictions-external.jsonl          # written only by the hook, sealed: the external model's predictions and failures
+.agent-dev/ceo/predictor-inputs/<sha256>.txt       # written only by the hook: the exact serialized model input, where it differs from the request
 .agent-dev/ceo/outcomes.jsonl                      # written only by the hook: your answers to packets
 .agent-dev/ceo/prediction-stamps.jsonl             # written only by the hook: when each prediction existed
 .agent-dev/ceo/delegated-decisions.jsonl           # written only by the hook: CEO decisions (DD-NNNN) and audit draws

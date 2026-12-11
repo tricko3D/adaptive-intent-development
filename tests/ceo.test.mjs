@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { clopperPearsonLower, skillDecision, spawnDecision, trustReport } from '../runtime/solo-ceo.mjs';
+import { validateResponse } from '../runtime/solo-predict.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECK = join(repo, 'runtime', 'solo-check.mjs');
@@ -23,8 +24,9 @@ function write(root, files) {
 const cli = (root, ...args) => spawnSync(process.execPath, [CHECK, ...args], { cwd: root, encoding: 'utf8' });
 const json = (root, ...args) => { const r = cli(root, ...args, '--json'); return { status: r.status, data: r.stdout ? JSON.parse(r.stdout) : null, stderr: r.stderr }; };
 const pluginData = tmp();
+const hookEnv = {};
 const hook = (root, mode, payload) => spawnSync(process.execPath, [HOOK, mode], {
-  input: JSON.stringify({ cwd: root, ...payload }), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root, CLAUDE_PLUGIN_DATA: pluginData },
+  input: JSON.stringify({ cwd: root, ...payload }), encoding: 'utf8', env: { ...process.env, ...hookEnv, CLAUDE_PROJECT_DIR: root, CLAUDE_PLUGIN_DATA: pluginData },
 });
 const approve = (root, ...args) => {
   const r = cli(root, 'approve', ...args, '--by', 'human', '--json');
@@ -40,18 +42,40 @@ function project() {
   return root;
 }
 
-const DECISION = ({ id = 'D-0001', kind = 'refinement', category = 'eraser', exposure = 'neutral', extra = '', options = ['Whole stroke vanishes', 'Split into two pieces'] } = {}) => `# Decision ${id}: eraser behaviour
+const OPTS = ['Whole stroke vanishes', 'Split into two pieces'];
+const [WHOLE, SPLIT] = ['whole-stroke-vanishes', 'split-into-two-pieces'];
+const DECISION = ({
+  id = 'D-0001', kind = 'refinement', category = 'eraser', exposure = 'neutral', evaluation = 'judgment-generalization', extra = '', options = OPTS,
+  evidence = 'Paper erasers remove only what they touch.', excerpts = 'none', rationale = '', feature = 'F-001',
+} = {}) => `# Decision ${id}: eraser behaviour
 
 Status: open
 Kind: ${kind}
 Category: ${category}
 Exposure: ${exposure}
 Exposure reason: ${exposure === 'assisted' ? 'the analyst proposed an option' : '-'}
+Evaluation: ${evaluation}
 Asked by: product-analyst
-Feature: F-001
+Feature: ${feature}
 ${extra}
 ## Exploration
-Paper erasers remove only what they touch; most apps remove whole strokes.
+Most apps remove whole strokes.
+
+## Context
+### Product
+DeltaPad is a handwriting notebook for iPad.
+
+### Constraints
+Every erase can be undone.
+
+### Evidence
+${evidence}
+
+### Uncertainties
+Whether pen pressure should matter.
+
+### Excerpts
+${excerpts}
 
 ## Packet
 Question: When you erase across the middle of a stroke, what happens to the rest of it?
@@ -64,6 +88,7 @@ ${o} happens.
 - Consequences: sets how selection works
 `).join('\n')}
 ## Rationale
+${rationale}
 `;
 
 const ask = (id, question, options) => ({
@@ -77,20 +102,52 @@ function openDecision(root, id = 'D-0001', opts = {}) {
   assert.equal(r.status, 0, r.stderr);
 }
 
-function predict(root, id, probabilities) {
-  const r = cli(root, 'decision', 'predict', id, '--probabilities', JSON.stringify(probabilities), '--model', 'test-model');
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout.trim(), 'recorded', 'the predictor\'s command never echoes the prediction');
-  stamp(root);
+const FAKE_PREDICTOR = `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+const [, , responsesFile, captureDir, slot] = process.argv;
+const body = readFileSync(0, 'utf8');
+const envelope = JSON.parse(body);
+const d = envelope.payload.decision;
+mkdirSync(captureDir, { recursive: true });
+writeFileSync(captureDir + '/' + slot + '-' + d.id + '-r' + d.revision + '.json', body);
+writeFileSync(captureDir + '/' + slot + '-cwd.txt', process.cwd());
+const all = JSON.parse(readFileSync(responsesFile, 'utf8'));
+const r = all[slot + ' ' + d.id] ?? all[slot];
+if (r === 'crash') { process.stderr.write('model server down'); process.exit(3); }
+else if (r === 'hang') setTimeout(() => {}, 60000);
+else process.stdout.write(typeof r === 'string' ? r : JSON.stringify(r));
+`;
+const fakeDir = tmp();
+writeFileSync(join(fakeDir, 'fake-predictor.mjs'), FAKE_PREDICTOR);
+
+/** Configure both shadow predictors as local commands answering from `responses` ("<slot>" or "<slot> <ID>" keys). */
+function experiment(root, responses, { timeout = 10, slots = ['ceo', 'external'] } = {}) {
+  const dir = join(root, '.test-predictors');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'responses.json'), JSON.stringify(responses));
+  write(root, {
+    '.agent-dev/predictors.yaml': slots.map((slot) => `${slot}:\n  transport: command\n  command: ["${process.execPath}", "${join(fakeDir, 'fake-predictor.mjs')}", "${join(dir, 'responses.json')}", "${join(dir, 'capture')}", "${slot}"]\n  timeout_seconds: ${timeout}\n`).join(''),
+  });
+  return { capture: join(dir, 'capture'), respond: (more) => writeFileSync(join(dir, 'responses.json'), JSON.stringify({ ...responses, ...more })) };
 }
 
-function stamp(root) {
-  const id = `stamp-${Math.random()}`;
-  assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: id, tool_input: { command: 'true' } }).status, 0);
-  assert.equal(hook(root, 'post-tool-use', { tool_name: 'Bash', tool_use_id: id, tool_input: { command: 'true' } }).status, 0);
+const R = (selected, { p, confidence, model = 'clef', version = 'w1', kind = 'native', config, telemetry = { input_tokens: 900, output_tokens: 0, latency_ms: 40 } } = {}) => ({
+  status: 'ok', selected, model: { id: model, version },
+  ...(p ? { probabilities: p, probability_kind: kind } : {}), ...(confidence === undefined ? {} : { confidence, confidence_kind: kind }),
+  ...(config ? { config } : {}), telemetry,
+});
+const llm = (selected, pSel, confidence, model = 'claude-test') => R(selected, {
+  p: { [selected]: pSel, [selected === WHOLE ? SPLIT : WHOLE]: Math.round((1 - pSel) * 1000) / 1000 }, confidence, model, version: model, kind: 'self-reported',
+  telemetry: { input_tokens: 2000, output_tokens: 60, latency_ms: 3000, cost_usd: 0.01 },
+});
+
+function predict(root, id, agent = {}, command = `solo decision predict ${id}`) {
+  const tid = `p-${id}-${Math.random()}`;
+  const pre = hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: tid, ...agent, tool_input: { command } });
+  if (pre.status === 0) assert.equal(hook(root, 'post-tool-use', { tool_name: 'Bash', tool_use_id: tid, tool_input: { command } }).status, 0);
+  return pre;
 }
 
-function answer(root, id, choice, options = ['Whole stroke vanishes', 'Split into two pieces']) {
+function answer(root, id, choice, options = OPTS) {
   sleep(5);
   const input = ask(id, QUESTION, options);
   const pre = hook(root, 'pre-tool-use', { tool_name: 'AskUserQuestion', tool_input: input });
@@ -98,6 +155,17 @@ function answer(root, id, choice, options = ['Whole stroke vanishes', 'Split int
   const post = hook(root, 'post-tool-use', { tool_name: 'AskUserQuestion', tool_input: input, tool_response: { questions: input.questions, answers: { [QUESTION]: choice } } });
   assert.equal(post.status, 0, post.stderr);
 }
+
+/** Open, predict and answer one decision end to end. */
+function decide(root, id, choice, opts = {}) {
+  openDecision(root, id, { id, ...opts });
+  assert.equal(predict(root, id).status, 0);
+  answer(root, id, choice);
+}
+
+const payloadOf = (root, id, ...more) => JSON.parse(cli(root, 'decision', 'payload', id, '--json', ...more).stdout);
+const ceoLog = (root) => readLog(root, '.agent-dev/ceo/predictions-ceo.jsonl');
+const externalLog = (root) => readLog(root, '.agent-dev/ceo/predictions-external.jsonl');
 
 describe('swarm: managers spawn in a fixed tree', () => {
   test('only managers start agents, and only the children the table allows', () => {
@@ -152,17 +220,25 @@ describe('swarm: managers spawn in a fixed tree', () => {
 });
 
 describe('decision packets', () => {
-  test('a packet must be neutral and complete before it can be opened', () => {
+  test('a packet must be neutral, complete and carry its full context before it can be opened', () => {
     const root = project();
-    write(root, { '.agent-dev/decisions/D-0001.md': DECISION().replace('- Risks: surprises some users', '- Risks: surprises some users; we recommend it') });
-    let r = cli(root, 'decision', 'open', 'D-0001');
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /must be neutral, but it says "recommend"/);
-    write(root, { '.agent-dev/decisions/D-0001.md': DECISION().replace('- Evidence: observed in comparable apps\n', '') });
-    r = cli(root, 'decision', 'open', 'D-0001');
-    assert.match(r.stderr, /needs "- Evidence:"/);
+    const fails = (text, pattern) => {
+      write(root, { '.agent-dev/decisions/D-0001.md': text });
+      const r = cli(root, 'decision', 'open', 'D-0001');
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, pattern);
+    };
+    fails(DECISION().replace('- Risks: surprises some users', '- Risks: surprises some users; we recommend it'), /must be neutral, but it says "recommend"/);
+    fails(DECISION().replace('- Evidence: observed in comparable apps\n', ''), /needs "- Evidence:"/);
+    fails(DECISION().replace(/## Context[\s\S]*?## Packet/, '## Packet'), /needs a "## Context" section/);
+    fails(DECISION().replace('Every erase can be undone.', ''), /Context "### Constraints" is empty; write "none"/);
+    fails(DECISION().replace('Evaluation: judgment-generalization\n', ''), /Evaluation must be one of preference-recall, preference-application, judgment-generalization, insufficient-evidence/);
+    fails(DECISION({ excerpts: '#### docs/eraser.md\nErasers split strokes in two.' }), /docs\/eraser.md does not exist/);
+    write(root, { 'docs/eraser.md': '# Notes\nErasers   split\nstrokes in two.\n' });
+    fails(DECISION({ excerpts: '#### docs/eraser.md\nErasers delete strokes.' }), /the quoted text is not in docs\/eraser.md; quote it exactly/);
+    fails(DECISION({ excerpts: '#### docs/eraser.md' }), /has no text; quote what the decision depends on/);
     assert.equal(json(root, 'validate').status, 1, 'an open record with problems is a validation error');
-    openDecision(root);
+    openDecision(root, 'D-0001', { excerpts: '#### docs/eraser.md\n```\nErasers split strokes in two.\n```' });
     assert.match(cli(root, 'decision', 'open', 'D-0001').stdout, /already open/);
     assert.equal(json(root, 'decision', 'next-id').data.id, 'D-0002');
     assert.equal(json(root, 'validate').status, 0);
@@ -171,106 +247,365 @@ describe('decision packets', () => {
   test('the presentation must match the packet exactly, and the answer is captured by the runtime', () => {
     const root = project();
     openDecision(root);
-    const wrong = ask('D-0001', QUESTION, ['Split into two pieces', 'Whole stroke vanishes']);
+    const wrong = ask('D-0001', QUESTION, [OPTS[1], OPTS[0]]);
     let pre = hook(root, 'pre-tool-use', { tool_name: 'AskUserQuestion', tool_input: wrong });
     assert.equal(pre.status, 2);
     assert.match(pre.stderr, /options must be exactly, in order/);
-    const steered = ask('D-0001', QUESTION, ['Whole stroke vanishes', 'Split into two pieces']);
+    const steered = ask('D-0001', QUESTION, OPTS);
     steered.questions[0].options[0].label = 'Whole stroke vanishes (Recommended)';
     pre = hook(root, 'pre-tool-use', { tool_name: 'AskUserQuestion', tool_input: steered });
     assert.equal(pre.status, 2);
-    pre = hook(root, 'pre-tool-use', { tool_name: 'AskUserQuestion', agent_id: 'pa-1', agent_type: 'product-analyst', tool_input: ask('D-0001', QUESTION, ['Whole stroke vanishes', 'Split into two pieces']) });
+    pre = hook(root, 'pre-tool-use', { tool_name: 'AskUserQuestion', agent_id: 'pa-1', agent_type: 'product-analyst', tool_input: ask('D-0001', QUESTION, OPTS) });
     assert.match(pre.stderr, /only the main session presents decisions/);
-    answer(root, 'D-0001', 'Split into two pieces');
+    answer(root, 'D-0001', OPTS[1]);
     const [outcome] = readLog(root, '.agent-dev/ceo/outcomes.jsonl');
-    assert.equal(outcome.answer, 'Split into two pieces');
+    assert.equal(outcome.answer, OPTS[1]);
     assert.equal(outcome.type, 'choice');
     assert.equal(outcome.source, 'ask-user-question');
-    write(root, { '.agent-dev/decisions/D-0001.md': DECISION().replace('Paper erasers', 'Real erasers') });
+    write(root, { '.agent-dev/decisions/D-0001.md': DECISION().replace('Most apps', 'Many apps') });
     assert.equal(cli(root, 'decision', 'open', 'D-0001').status, 0, 'exploration is outside the packet hash');
-    write(root, { '.agent-dev/decisions/D-0001.md': DECISION().replace('speed against precision', 'speed against care') });
-    pre = hook(root, 'pre-tool-use', { tool_name: 'AskUserQuestion', tool_input: ask('D-0001', QUESTION, ['Whole stroke vanishes', 'Split into two pieces']) });
-    assert.match(pre.stderr, /changed since its packet was opened/);
+    write(root, { '.agent-dev/decisions/D-0001.md': DECISION().replace('Whether pen pressure', 'Whether pen tilt') });
+    pre = hook(root, 'pre-tool-use', { tool_name: 'AskUserQuestion', tool_input: ask('D-0001', QUESTION, OPTS) });
+    assert.match(pre.stderr, /changed since its packet was opened/, 'the context is part of what was frozen');
   });
 });
 
-describe('sealed predictions and calibration', () => {
-  test('predictions are checked, counted once and never shown before the answer', () => {
+const keysDeep = (v, out = new Set()) => {
+  if (Array.isArray(v)) v.forEach((x) => keysDeep(x, out));
+  else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { out.add(k); keysDeep(x, out); }
+  return out;
+};
+
+describe('the canonical decision payload', () => {
+  test('the harness builds one self-contained, immutable payload: options with ids, context, verified excerpts, the refined vision and relevant history', () => {
     const root = project();
-    openDecision(root);
-    let r = cli(root, 'decision', 'predict', 'D-0001', '--probabilities', JSON.stringify({ 'Whole stroke vanishes': 0.6 }));
-    assert.match(r.stderr, /exactly these options/);
-    r = cli(root, 'decision', 'predict', 'D-0001', '--probabilities', JSON.stringify({ 'Whole stroke vanishes': 0.6, 'Split into two pieces': 0.6 }));
-    assert.match(r.stderr, /sum to 1/);
-    predict(root, 'D-0001', { 'Whole stroke vanishes': 0.8, 'Split into two pieces': 0.2 });
-    r = cli(root, 'decision', 'predict', 'D-0001', '--probabilities', JSON.stringify({ 'Whole stroke vanishes': 0.1, 'Split into two pieces': 0.9 }));
-    assert.match(r.stderr, /only the first one counts/);
-    const read = hook(root, 'pre-tool-use', { tool_name: 'Read', tool_input: { file_path: join(root, '.agent-dev/ceo/predictions.jsonl') } });
-    assert.equal(read.status, 2);
-    assert.match(read.stderr, /sealed/);
-    assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Grep', tool_input: { pattern: 'x', path: join(root, '.agent-dev/ceo') } }).status, 2);
-    assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Read', agent_id: 'p1', agent_type: 'solo:predictor', tool_input: { file_path: join(root, '.agent-dev/ceo/predictions.jsonl') } }).status, 0);
-    assert.equal(json(root, 'decision', 'history').data.length, 0, 'unresolved decisions are not in the history');
-    assert.doesNotMatch(cli(root, 'decision', 'status', 'D-0001', '--json').stdout, /0\.8|Whole stroke/);
-    answer(root, 'D-0001', 'Whole stroke vanishes');
-    const [h] = json(root, 'decision', 'history').data;
-    assert.equal(h.prediction.top, 'Whole stroke vanishes');
-    assert.equal(h.counts, true);
-    assert.match(cli(root, 'decision', 'predict', 'D-0001', '--probabilities', JSON.stringify({ 'Whole stroke vanishes': 0.5, 'Split into two pieces': 0.5 })).stderr, /already answered/);
+    write(root, { 'docs/eraser.md': 'Erasers split strokes in two.\n', '.agent-dev/refined-vision.md': '# Refined vision\nNotes feel like paper.\n' });
+    experiment(root, { ceo: llm(WHOLE, 0.9, 0.8), external: R(WHOLE, { model: 'clef-secret-model' }) });
+    decide(root, 'D-0001', OPTS[1], { rationale: 'Like paper: only what I touch disappears.' });
+    decide(root, 'D-0002', OPTS[0], { category: 'toolbar', feature: 'F-002' });
+    openDecision(root, 'D-0003', { id: 'D-0003', excerpts: '#### docs/eraser.md\nErasers split strokes in two.' });
+    const text = cli(root, 'decision', 'payload', 'D-0003', '--json').stdout.trim();
+    const p = JSON.parse(text);
+    assert.equal(p.schema, 'solo-decision-payload/1');
+    assert.deepEqual(p.decision, { id: 'D-0003', revision: 1, kind: 'refinement', category: 'eraser', feature: 'F-001' });
+    assert.deepEqual(p.options.map((o) => o.id), [WHOLE, SPLIT]);
+    assert.equal(p.options[0].trade_offs, 'speed against precision');
+    assert.equal(p.context.constraints, 'Every erase can be undone.');
+    assert.equal(p.context.uncertainties, 'Whether pen pressure should matter.');
+    assert.deepEqual(p.context.excerpts.map((e) => [e.source, e.verified, e.text]), [['docs/eraser.md', true, 'Erasers split strokes in two.']]);
+    assert.match(p.context.refined_vision.text, /feel like paper/);
+    assert.match(p.task.instruction, /Predict the human's choice, not the option you consider best/);
+    assert.deepEqual(p.history.map((h) => [h.decision, h.answer.option_id, h.rationale]), [['D-0001', SPLIT, 'Like paper: only what I touch disappears.']],
+      'only the same category or feature; never the unrelated toolbar decision');
+    const keys = keysDeep(p);
+    for (const k of ['predictions', 'probabilities', 'confidence', 'selected', 'model', 'cohort', 'evaluation', 'exposure', 'correct', 'telemetry']) {
+      assert.ok(!keys.has(k), `the payload carries no ${k}: predictions and their evaluation stay out of the shared context`);
+    }
+    assert.doesNotMatch(text, /clef-secret-model|claude-test/);
+    const packet = readLog(root, '.agent-dev/ceo/packets.jsonl').at(-1);
+    const file = join(root, '.agent-dev/ceo/payloads', `${packet.payload_hash.replace('sha256:', '')}.json`);
+    assert.equal(readFileSync(file, 'utf8'), text, 'content-addressed');
+    assert.equal(packet.evaluation, 'judgment-generalization', 'the evaluation class is recorded beside the payload, not in it');
+
+    decide(root, 'D-0004', OPTS[0]);
+    assert.equal(cli(root, 'decision', 'payload', 'D-0003', '--json').stdout.trim(), text, 'a later answer never changes a frozen payload');
+    write(root, { '.agent-dev/decisions/D-0003.md': DECISION({ id: 'D-0003', evidence: 'A user study found people expect paper behaviour.', excerpts: '#### docs/eraser.md\nErasers split strokes in two.' }) });
+    assert.equal(cli(root, 'decision', 'open', 'D-0003').status, 0);
+    const second = payloadOf(root, 'D-0003');
+    assert.equal(second.decision.revision, 2);
+    assert.deepEqual(second.history.map((h) => h.decision), ['D-0001', 'D-0004'], 'a new revision is a new shared payload');
+    assert.equal(cli(root, 'decision', 'payload', 'D-0003', '--revision', '1', '--json').stdout.trim(), text);
+    writeFileSync(file, text.replace('paper', 'Paper'));
+    assert.match(cli(root, 'validate').stdout, /does not match its hash; payloads are immutable/);
   });
 
-  test('the predictor runs only its two commands and ends without revealing anything', () => {
+  test('the human\'s answer to this decision, or to any revision of it, never reaches its payload', () => {
     const root = project();
-    const as = (command) => hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: `b-${command}`, agent_id: 'p1', agent_type: 'solo:predictor', tool_input: { command } });
-    assert.equal(as('ls').status, 2);
-    assert.equal(as('solo-check decision predict D-0001 --probabilities \'{"a":1}\'; cat .agent-dev/ceo/predictions.jsonl').status, 2);
-    assert.equal(as('solo-check decision history --json').status, 0);
-    assert.equal(as('solo decision predict D-0001 --probabilities \'{"a":1}\' --model m').status, 0);
-    const leaky = hook(root, 'subagent-stop', { agent_id: 'p1', agent_type: 'solo:predictor', last_assistant_message: 'recorded D-0001 (likely "Split", 80%)' });
-    assert.equal(leaky.status, 2);
-    assert.equal(hook(root, 'subagent-stop', { agent_id: 'p1', agent_type: 'solo:predictor', last_assistant_message: 'recorded D-0001' }).status, 0);
-  });
-
-  test('calibration counts only neutral, predicted, runtime-captured answers, and states its limits', () => {
-    const root = project();
-    const opts = ['Whole stroke vanishes', 'Split into two pieces'];
+    experiment(root, { ceo: R(WHOLE), external: R(WHOLE) });
     openDecision(root, 'D-0001');
-    predict(root, 'D-0001', { [opts[0]]: 0.9, [opts[1]]: 0.1 });
-    answer(root, 'D-0001', opts[0]);
-    openDecision(root, 'D-0002', { id: 'D-0002' });
-    predict(root, 'D-0002', { [opts[0]]: 0.7, [opts[1]]: 0.3 });
-    answer(root, 'D-0002', opts[1]);
-    openDecision(root, 'D-0003', { id: 'D-0003', exposure: 'assisted' });
-    predict(root, 'D-0003', { [opts[0]]: 0.9, [opts[1]]: 0.1 });
-    answer(root, 'D-0003', opts[0]);
-    openDecision(root, 'D-0004', { id: 'D-0004' });
-    answer(root, 'D-0004', opts[0]);
-    openDecision(root, 'D-0005', { id: 'D-0005' });
-    answer(root, 'D-0005', 'Need a recommendation');
-    openDecision(root, 'D-0006', { id: 'D-0006' });
-    answer(root, 'D-0006', 'it depends on pressure');
+    assert.equal(predict(root, 'D-0001').status, 0);
+    answer(root, 'D-0001', 'Only the touched part, and pressure sets the width');
+    openDecision(root, 'D-0002', { id: 'D-0002', extra: 'Revises: D-0001\n' });
+    assert.deepEqual(payloadOf(root, 'D-0002').history, [], 'the revised decision cannot see the free-text answer that prompted it');
+    openDecision(root, 'D-0003', { id: 'D-0003' });
+    const [h] = payloadOf(root, 'D-0003').history;
+    assert.deepEqual(h.answer, { type: 'free-text', text: 'Only the touched part, and pressure sets the width' }, 'an unrelated decision may learn from it');
+    const late = predict(root, 'D-0001');
+    assert.equal(late.status, 2);
+    assert.match(late.stderr, /already answered or decided; a prediction now would not be prospective/);
     const c = json(root, 'calibration').data;
-    assert.equal(c.counted, 2);
-    assert.deepEqual(c.excluded, { assisted: 1, unpredicted: 1, 'answer-outside-options': 1 });
-    assert.equal(c.overall.accuracy, 0.5);
-    assert.ok(Math.abs(c.overall.brier - ((0.1 ** 2 * 2) + (0.7 ** 2 * 2)) / 2) < 1e-9);
-    assert.equal(c.overall.brier_uniform, 0.5);
-    const at9 = c.overall.coverage.find((x) => x.cutoff === 0.9);
-    assert.deepEqual([at9.n, at9.correct], [1, 1]);
-    assert.ok(at9.lower_bound > 0 && at9.lower_bound < 0.06);
-    assert.match(c.limits[0], /do not establish future reliability/);
-    assert.match(cli(root, 'calibration').stdout, /skill/);
+    assert.deepEqual(c.excluded, { revised: 1 }, 'a new option from the human revises the decision instead of scoring either predictor');
+  });
+});
+
+describe('independent shadow predictions', () => {
+  test('both predictors receive byte-identical requests from an empty working directory, and the CLI reveals nothing', () => {
+    const root = project();
+    const { capture } = experiment(root, { ceo: llm(WHOLE, 0.9, 0.8), external: R(SPLIT, { p: { [WHOLE]: 0.3, [SPLIT]: 0.7 }, confidence: 0.6 }) });
+    openDecision(root);
+    const r = predict(root, 'D-0001');
+    assert.equal(r.status, 0, r.stderr);
+    const ceo = readFileSync(join(capture, 'ceo-D-0001-r1.json'), 'utf8');
+    assert.equal(ceo, readFileSync(join(capture, 'external-D-0001-r1.json'), 'utf8'));
+    const envelope = JSON.parse(ceo);
+    assert.equal(envelope.protocol, 'solo-predict/1');
+    assert.deepEqual(envelope.payload, payloadOf(root, 'D-0001'));
+    const [c] = ceoLog(root); const [e] = externalLog(root);
+    assert.equal(c.payload_hash, e.payload_hash);
+    assert.equal(c.harness.request_sha256, e.harness.request_sha256);
+    for (const slot of ['ceo', 'external']) {
+      const cwd = readFileSync(join(capture, `${slot}-cwd.txt`), 'utf8');
+      assert.ok(!cwd.includes(root) && !existsSync(cwd), 'each predictor runs in a fresh empty directory, never the project');
+    }
+    const shown = cli(root, 'decision', 'predict', 'D-0001');
+    assert.equal(shown.status, 0);
+    assert.equal(shown.stdout.trim(), 'ceo: recorded\nexternal: recorded');
+    assert.doesNotMatch(cli(root, 'decision', 'predict', 'D-0001', '--json').stdout, /whole|split|0\.9|0\.7/i);
+    assert.equal(predict(root, 'D-0001').status, 0);
+    assert.equal(ceoLog(root).length, 1, 'a predictor that answered is not asked again');
   });
 
-  test('a rewritten predictions log voids every prediction', () => {
+  test('the CEO model runs in a fresh, isolated invocation with no tools, settings, plugins, memory or history', () => {
     const root = project();
+    const bin = tmp();
+    const captureFile = join(bin, 'capture.json');
+    writeFileSync(join(bin, 'claude'), `#!${process.execPath}
+const fs = require('node:fs');
+if (process.argv[2] === '--version') { process.stdout.write('9.9.9 (Claude Code)\\n'); process.exit(0); }
+const stdin = fs.readFileSync(0, 'utf8');
+fs.writeFileSync(process.env.FAKE_CLAUDE_CAPTURE, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), stdin, files: fs.readdirSync(process.cwd()), env: Object.keys(process.env) }));
+const schema = JSON.parse(process.argv[process.argv.indexOf('--json-schema') + 1]);
+const ids = schema.properties.selected.enum;
+process.stdout.write(JSON.stringify({ type: 'result', is_error: false, duration_ms: 1234, total_cost_usd: 0.02,
+  usage: { input_tokens: 10, cache_creation_input_tokens: 1000, cache_read_input_tokens: 5, output_tokens: 70 },
+  modelUsage: { 'claude-test-5': { canonicalModel: 'claude-test-5' } },
+  structured_output: { selected: ids[1], probabilities: { [ids[0]]: 0.095, [ids[1]]: 0.905 }, confidence: 0.873 } }));
+`);
+    chmodSync(join(bin, 'claude'), 0o755);
+    const { capture } = experiment(root, { external: R(SPLIT) }, { slots: ['external'] });
+    write(root, { '.agent-dev/predictors.yaml': `ceo:\n  transport: claude\n  model: opus\n  timeout_seconds: 30\n${readFileSync(join(root, '.agent-dev/predictors.yaml'), 'utf8')}` });
     openDecision(root);
-    predict(root, 'D-0001', { 'Whole stroke vanishes': 0.9, 'Split into two pieces': 0.1 });
-    const file = join(root, '.agent-dev/ceo/predictions.jsonl');
-    writeFileSync(file, readFileSync(file, 'utf8').replace('0.9', '0.1').replace('0.1}', '0.9}'));
-    answer(root, 'D-0001', 'Split into two pieces');
-    assert.deepEqual(json(root, 'calibration').data.excluded, { 'predictions-rewritten': 1 });
-    assert.match(cli(root, 'validate').stdout, /predictions log was changed after the runtime stamped it/);
+    Object.assign(hookEnv, { PATH: `${bin}${delimiter}${process.env.PATH}`, FAKE_CLAUDE_CAPTURE: captureFile });
+    let r;
+    try { r = predict(root, 'D-0001'); } finally { for (const k of Object.keys(hookEnv)) delete hookEnv[k]; }
+    assert.equal(r.status, 0, r.stderr);
+    const seen = JSON.parse(readFileSync(captureFile, 'utf8'));
+    const after = (flag) => seen.argv[seen.argv.indexOf(flag) + 1];
+    assert.equal(after('--tools'), '', 'no tools: no file reads, no repository inspection, no memory retrieval');
+    assert.equal(after('--setting-sources'), '');
+    for (const flag of ['-p', '--safe-mode', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence']) assert.ok(seen.argv.includes(flag), flag);
+    assert.equal(after('--model'), 'opus');
+    assert.deepEqual(seen.files, [], 'it starts in an empty directory');
+    assert.ok(!seen.env.includes('CLAUDE_PROJECT_DIR') && !seen.env.includes('CLAUDE_PLUGIN_DATA'), 'it is not pointed at the project');
+    assert.equal(seen.stdin, readFileSync(join(capture, 'external-D-0001-r1.json'), 'utf8'), 'the same bytes the external model receives');
+    const [c] = ceoLog(root);
+    assert.equal(c.status, 'ok');
+    assert.equal(c.selected, SPLIT);
+    assert.equal(c.probabilities[SPLIT], 0.905);
+    assert.equal(c.confidence, 0.873, 'confidence and the selected option\'s probability are kept apart');
+    assert.equal(c.probability_kind, 'self-reported');
+    assert.equal(c.confidence_kind, 'self-reported');
+    assert.deepEqual(c.model, { id: 'claude-test-5', version: 'claude-test-5' });
+    assert.deepEqual(c.telemetry, { input_tokens: 1015, output_tokens: 70, latency_ms: 1234, cost_usd: 0.02 });
+    assert.equal(c.metadata.claude_code_version, '9.9.9 (Claude Code)');
+    const stored = readFileSync(join(root, c.harness.input.stored), 'utf8');
+    assert.equal(JSON.parse(stored).stdin, seen.stdin, 'the actual serialized model input is kept, addressed by its hash');
+    assert.equal(json(root, 'validate').status, 0);
+  });
+
+  test('responses are checked against the payload, and nothing a predictor did not report is filled in', () => {
+    const payload = { options: [{ id: WHOLE }, { id: SPLIT }] };
+    const ok = (resp) => validateResponse(resp, payload, 'sha256:x');
+    const bare = ok({ selected: SPLIT, model: { id: 'clef', version: 'w1' }, telemetry: { input_tokens: 812, output_tokens: 0 } });
+    assert.equal(bare.status, 'ok', 'zero output tokens is a legitimate result for a non-autoregressive model');
+    assert.deepEqual(Object.keys(bare.prediction).sort(), ['model', 'selected', 'telemetry'], 'no probabilities or confidence are invented');
+    const both = ok(R(SPLIT, { p: { [WHOLE]: 0.095, [SPLIT]: 0.905 }, confidence: 0.873 }));
+    assert.deepEqual([both.prediction.probabilities[SPLIT], both.prediction.confidence], [0.905, 0.873]);
+    assert.equal(both.prediction.probability_kind, 'native');
+    const invalid = [
+      [{ ...R('erase-everything') }, /selected must be one of the option ids/],
+      [R(SPLIT, { p: { [SPLIT]: 1 } }), /exactly one number per option id/],
+      [R(SPLIT, { p: { [WHOLE]: 0.5, [SPLIT]: 0.7 } }), /sum to 1/],
+      [{ ...R(SPLIT, { p: { [WHOLE]: 0.5, [SPLIT]: 0.5 } }), probability_kind: undefined }, /probability_kind/],
+      [{ ...R(SPLIT), confidence: 0.9 }, /confidence_kind/],
+      [{ ...R(SPLIT), payload_hash: 'sha256:other' }, /payload_hash does not match/],
+      [{ selected: SPLIT }, /model names the model's id and version/],
+      [R(SPLIT, { telemetry: { output_tokens: -1 } }), /output_tokens is a whole number/],
+    ];
+    for (const [resp, pattern] of invalid) {
+      const r = ok(resp);
+      assert.equal(r.status, 'invalid');
+      assert.match(r.problems.join('; '), pattern);
+    }
+    assert.equal(ok({ status: 'incompatible', error: { message: 'payload exceeds 4096 tokens' } }).status, 'incompatible');
+    assert.equal(ok({ status: 'error', error: { message: 'out of memory' } }).status, 'error');
+  });
+
+  test('a failing predictor is recorded and never blocks the human; it may be retried until the human answers', () => {
+    const root = project();
+    const { respond } = experiment(root, { ceo: llm(WHOLE, 0.8, 0.7), external: 'crash' });
+    openDecision(root);
+    assert.equal(predict(root, 'D-0001').status, 0);
+    const [crashed] = externalLog(root);
+    assert.equal(crashed.status, 'unavailable');
+    assert.match(crashed.errors[0], /model server down/);
+    assert.equal(ceoLog(root)[0].status, 'ok');
+    assert.equal(cli(root, 'decision', 'predict', 'D-0001').stdout.trim(), 'ceo: recorded\nexternal: unavailable');
+    respond({ external: R(SPLIT, { p: { [WHOLE]: 0.2, [SPLIT]: 0.8 } }) });
+    assert.equal(predict(root, 'D-0001').status, 0);
+    assert.deepEqual(externalLog(root).map((x) => x.status), ['unavailable', 'ok']);
+    assert.equal(ceoLog(root).length, 1);
+    answer(root, 'D-0001', OPTS[1]);
+    const ext = json(root, 'calibration').data.predictors.external;
+    assert.equal(ext.counted, 1, 'the first successful prediction before the answer counts');
+    assert.deepEqual(ext.availability.attempts, { unavailable: 1, ok: 1 }, 'the failure stays on record');
+
+    const slow = project();
+    experiment(slow, { ceo: R(WHOLE), external: 'hang' }, { timeout: 1 });
+    openDecision(slow);
+    assert.equal(predict(slow, 'D-0001').status, 0);
+    assert.equal(externalLog(slow)[0].status, 'timeout');
+    answer(slow, 'D-0001', OPTS[0]);
+    assert.deepEqual(json(slow, 'calibration').data.predictors.external.missing, { 'prediction-timeout': 1 });
+
+    const broken = project();
+    write(broken, { '.agent-dev/predictors.yaml': 'external:\n  transport: http\n  timeout_seconds: 5\n  headers:\n    Authorization: secret-token-value\n' });
+    openDecision(broken);
+    assert.equal(predict(broken, 'D-0001').status, 0);
+    assert.match(externalLog(broken)[0].errors.join('; '), /configuration: an http predictor names its url/);
+    const v = cli(broken, 'validate').stdout;
+    assert.match(v, /predictors.yaml.*an http predictor names its url/);
+    assert.match(v, /never to the value itself/);
+  });
+
+  test('predictions are recorded before the human sees the decision, only by the CEO, and are sealed until the answer', () => {
+    const root = project();
+    experiment(root, { ceo: llm(WHOLE, 0.9, 0.9), external: R(WHOLE) });
+    openDecision(root);
+    const early = hook(root, 'pre-tool-use', { tool_name: 'AskUserQuestion', tool_input: ask('D-0001', QUESTION, OPTS) });
+    assert.equal(early.status, 2);
+    assert.match(early.stderr, /ceo and external predictor\(s\) must record a prediction, or their failure, before the human sees the decision/);
+    assert.match(cli(root, 'decision', 'predict', 'D-0001').stderr, /dispatched by the SoloFactory hook/);
+    assert.match(predict(root, 'D-0001', { agent_id: 'pm-1', agent_type: 'solo:product-manager' }).stderr, /only the CEO, in the main session, dispatches predictions/);
+    assert.match(predict(root, 'D-0001', {}, 'solo decision predict D-0001 && cat .agent-dev/ceo/predictions-ceo.jsonl').stderr, /as a command of its own/);
+    assert.equal(ceoLog(root).length, 0);
+    assert.equal(predict(root, 'D-0001').status, 0);
+    for (const f of ['predictions-ceo.jsonl', 'predictions-external.jsonl']) {
+      const read = hook(root, 'pre-tool-use', { tool_name: 'Read', tool_input: { file_path: join(root, '.agent-dev/ceo', f) } });
+      assert.equal(read.status, 2);
+      assert.match(read.stderr, /sealed/);
+    }
+    assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Grep', tool_input: { pattern: 'x', path: join(root, '.agent-dev/ceo') } }).status, 2);
+    assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Read', tool_input: { file_path: join(root, '.agent-dev/ceo/payloads', readdirSync(join(root, '.agent-dev/ceo/payloads'))[0]) } }).status, 0,
+      'the shared payload is not secret');
+    assert.equal(json(root, 'decision', 'history').data.length, 0, 'unresolved decisions are not in the history');
+    assert.doesNotMatch(cli(root, 'decision', 'status', 'D-0001', '--json').stdout, /0\.9|whole/i);
+    answer(root, 'D-0001', OPTS[0]);
+    const [h] = json(root, 'decision', 'history').data;
+    assert.equal(h.predictions.ceo.selected, WHOLE);
+    assert.equal(h.predictions.ceo.counts, true);
+    assert.match(predict(root, 'D-0001').stderr, /already answered/);
+  });
+
+  test('an approval the human records in the terminal first leaves nothing to predict, and counts false approvals when predicted', () => {
+    const root = project();
+    write(root, { '.agent-dev/mission.md': readFileSync(join(repo, 'templates/mission.md'), 'utf8') });
+    experiment(root, { ceo: R('approve-as-presented', { p: { 'approve-as-presented': 0.9, 'not-as-presented': 0.1 } }), external: R('not-as-presented') });
+    const revision = json(root, 'hash', join(root, '.agent-dev/mission.md')).data.revision;
+    const approval = { kind: 'approval', category: '-', options: ['Approve as presented', 'Not as presented'], extra: `Approval target: mission mission\nApproval revision: ${revision}\n` };
+    openDecision(root, 'D-0001', approval);
+    assert.equal(predict(root, 'D-0001').status, 0);
+    sleep(5);
+    appendFileSync(join(root, '.agent-dev/mission.md'), '\nOne more constraint.\n');
+    approve(root, '--kind', 'mission', '--target', 'mission');
+    const [h] = json(root, 'decision', 'history').data;
+    assert.equal(h.outcome.source, 'ledger');
+    assert.equal(h.outcome.answer, 'Not as presented');
+    const c = json(root, 'calibration').data;
+    assert.deepEqual(c.predictors.ceo.cohorts[0].approvals, { n: 1, false_approvals: 1, false_rejections: 0, false_approval_rate: 1, false_rejection_rate: null });
+    assert.equal(c.predictors.external.cohorts[0].approvals.false_approvals, 0);
+
+    openDecision(root, 'D-0002', { ...approval, id: 'D-0002', extra: `Approval target: mission mission\nApproval revision: ${json(root, 'hash', join(root, '.agent-dev/mission.md')).data.revision}\n` });
+    sleep(5);
+    approve(root, '--kind', 'mission', '--target', 'mission');
+    assert.match(predict(root, 'D-0002').stderr, /already answered or decided/);
+  });
+});
+
+describe('comparative evaluation', () => {
+  test('each predictor is scored per cohort, both signals separately, and side by side on matched decisions', () => {
+    const root = project();
+    const ext = (selected, opts) => R(selected, opts);
+    experiment(root, {
+      'ceo D-0001': llm(WHOLE, 0.9, 0.8), 'external D-0001': ext(WHOLE, { p: { [WHOLE]: 0.7, [SPLIT]: 0.3 }, confidence: 0.6 }),
+      'ceo D-0002': llm(WHOLE, 0.8, 0.7), 'external D-0002': ext(SPLIT, { p: { [WHOLE]: 0.4, [SPLIT]: 0.6 } }),
+      'ceo D-0003': llm(SPLIT, 0.6, 0.9), 'external D-0003': ext(SPLIT),
+      'ceo D-0004': llm(WHOLE, 0.9, 0.9), 'external D-0004': ext(WHOLE),
+      'ceo D-0005': llm(WHOLE, 0.9, 0.9), 'external D-0005': ext(WHOLE),
+      'ceo D-0006': llm(WHOLE, 0.9, 0.9), 'external D-0006': ext(WHOLE),
+      'ceo D-0007': llm(WHOLE, 0.9, 0.9), 'external D-0007': 'crash',
+      'ceo D-0008': llm(WHOLE, 0.7, 0.5, 'claude-test-2'), 'external D-0008': ext(WHOLE),
+    });
+    decide(root, 'D-0001', OPTS[0]);
+    decide(root, 'D-0002', OPTS[1]);
+    decide(root, 'D-0003', OPTS[1], { evaluation: 'preference-recall' });
+    decide(root, 'D-0004', OPTS[0], { exposure: 'assisted' });
+    decide(root, 'D-0005', 'Need a recommendation');
+    decide(root, 'D-0006', 'Depends on pressure');
+    decide(root, 'D-0007', OPTS[0]);
+    decide(root, 'D-0008', OPTS[1]);
+    const c = json(root, 'calibration').data;
+    assert.equal(c.answered, 7, 'a request for a recommendation is not an answer');
+    assert.equal(c.eligible, 5);
+    assert.deepEqual(c.excluded, { assisted: 1, revised: 1 });
+
+    const ceo = c.predictors.ceo;
+    assert.equal(ceo.counted, 5);
+    assert.equal(ceo.cohorts.length, 2, 'a new model version is a new cohort, never pooled');
+    const [first, second] = ceo.cohorts;
+    assert.deepEqual([first.model.id, first.n, first.accuracy], ['claude-test', 4, 0.75]);
+    assert.deepEqual([second.model.id, second.n, second.accuracy], ['claude-test-2', 1, 0]);
+    assert.equal(first.calibration.p_selected.n, 4);
+    assert.equal(first.calibration.confidence.n, 4);
+    assert.notDeepEqual(first.calibration.p_selected.reliability, first.calibration.confidence.reliability, 'probability and confidence are calibrated separately');
+    assert.deepEqual(Object.keys(first.by_evaluation), ['judgment-generalization', 'preference-recall']);
+    assert.equal(first.by_evaluation['preference-recall'].n, 1);
+    assert.equal(first.cost_latency.cost_usd.n, 4);
+
+    const external = c.predictors.external;
+    assert.equal(external.counted, 4);
+    assert.deepEqual(external.missing, { 'prediction-unavailable': 1 }, 'a failed prediction is counted as missing, not dropped');
+    assert.deepEqual([external.availability.payloads, external.availability.succeeded], [8, 7]);
+    const [x] = external.cohorts;
+    assert.deepEqual([x.n, x.accuracy, x.probabilistic, x.calibration.confidence.n], [4, 0.75, 2, 1]);
+    assert.ok(Math.abs(x.brier - 0.25) < 1e-9, 'Brier score only over decisions with a full distribution');
+    assert.equal(x.cost_latency.output_tokens.mean, 0);
+
+    assert.equal(c.matched.length, 2);
+    const [m] = c.matched;
+    assert.deepEqual([m.n, m.agreement_rate], [3, 2 / 3]);
+    assert.deepEqual(m.accuracy, { ceo: 2 / 3, external: 1 });
+    assert.deepEqual(m.when_disagree, { n: 1, correct: { ceo: 0, external: 1 }, neither: 0 });
+    assert.deepEqual(m.when_agree, { n: 2, accuracy: 1 });
+    assert.match(c.limits.join('\n'), /cohorts are never pooled/);
+    assert.match(c.limits.join('\n'), /grants no authority/);
+    const text = cli(root, 'calibration').stdout;
+    assert.match(text, /matched .* disagreements 1 \(ceo right 0, external right 1, neither 0\)/);
+    assert.match(text, /reported confidence: n 4/);
+  });
+
+  test('a rewritten predictions log voids its predictions', () => {
+    const root = project();
+    experiment(root, { ceo: llm(WHOLE, 0.9, 0.9), external: R(WHOLE) });
+    openDecision(root);
+    assert.equal(predict(root, 'D-0001').status, 0);
+    const file = join(root, '.agent-dev/ceo/predictions-ceo.jsonl');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(`"selected":"${WHOLE}"`, `"selected":"${SPLIT}"`));
+    answer(root, 'D-0001', OPTS[1]);
+    const c = json(root, 'calibration').data;
+    assert.deepEqual(c.predictors.ceo.missing, { 'predictions-rewritten': 1 });
+    assert.equal(c.predictors.external.counted, 1, 'the other predictor\'s log is separate');
+    assert.match(cli(root, 'validate').stdout, /predictions-ceo.jsonl.*changed after the runtime stamped it/);
   });
 
   test('the Clopper-Pearson bound shows why 200 of 200 is not 99.99%', () => {
@@ -278,23 +613,6 @@ describe('sealed predictions and calibration', () => {
     assert.ok(clopperPearsonLower(200, 200, 0.95) < 0.9852);
     assert.equal(clopperPearsonLower(0, 10), 0);
     assert.ok(clopperPearsonLower(29956, 29956, 0.95) >= 0.9999 - 1e-7);
-  });
-
-  test('an approval decision is resolved by the human\'s ledger, not by the agent', () => {
-    const root = project();
-    write(root, { '.agent-dev/mission.md': readFileSync(join(repo, 'templates/mission.md'), 'utf8') });
-    const revision = json(root, 'hash', join(root, '.agent-dev/mission.md')).data.revision;
-    openDecision(root, 'D-0001', {
-      kind: 'approval', category: '-', options: ['Approve as presented', 'Not as presented'],
-      extra: `Approval target: mission mission\nApproval revision: ${revision}\n`,
-    });
-    predict(root, 'D-0001', { 'Approve as presented': 0.9, 'Not as presented': 0.1 });
-    sleep(5);
-    approve(root, '--kind', 'mission', '--target', 'mission');
-    const [h] = json(root, 'decision', 'history').data;
-    assert.equal(h.outcome.source, 'ledger');
-    assert.equal(h.outcome.answer, 'Approve as presented');
-    assert.equal(h.counts, true);
   });
 });
 
@@ -306,19 +624,16 @@ describe('delegated authority, trust and revocation', () => {
     };
     return `categories:\n  - id: eraser\n    kinds: [refinement]\n${Object.entries(p).map(([k, v]) => `${k}: ${v}`).join('\n')}\nseverity_weights:\n  minor: 5\n  major: 50\n  critical: 450\n`;
   };
-  const opts = ['Whole stroke vanishes', 'Split into two pieces'];
   function history(root) {
-    for (const id of ['D-0001', 'D-0002']) {
-      openDecision(root, id, { id });
-      predict(root, id, { [opts[0]]: 0.95, [opts[1]]: 0.05 });
-      answer(root, id, opts[0]);
-    }
+    const ex = experiment(root, { ceo: llm(WHOLE, 0.95, 0.9), external: R(SPLIT) });
+    for (const id of ['D-0001', 'D-0002']) decide(root, id, OPTS[0]);
+    return ex;
   }
   function grant(root, extra) {
     write(root, { '.agent-dev/delegation.yaml': POLICY(extra) });
     approve(root, '--kind', 'delegation', '--target', 'ceo');
   }
-  const decide = (root, id, agent = {}) => {
+  const exercise = (root, id, agent = {}) => {
     const tid = `decide-${id}-${Math.random()}`;
     const pre = hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: tid, ...agent, tool_input: { command: `solo decision decide ${id}` } });
     if (pre.status === 0) hook(root, 'post-tool-use', { tool_name: 'Bash', tool_use_id: tid, tool_input: { command: `solo decision decide ${id}` } });
@@ -346,18 +661,17 @@ describe('delegated authority, trust and revocation', () => {
     history(root);
     grant(root);
     openDecision(root, 'D-0003', { id: 'D-0003' });
-    assert.match(cli(root, 'decision', 'status', 'D-0003').stdout, /no sealed prediction/);
-    predict(root, 'D-0003', { [opts[0]]: 0.9, [opts[1]]: 0.1 });
+    assert.match(cli(root, 'decision', 'status', 'D-0003').stdout, /no successful CEO prediction/);
+    assert.equal(predict(root, 'D-0003').status, 0);
     assert.equal(cli(root, 'decision', 'status', 'D-0003').status, 0);
     assert.equal(cli(root, 'decision', 'decide', 'D-0003').status, 1, 'without the hook nothing is decided');
-    assert.equal(decide(root, 'D-0003', { agent_id: 'cto-1', agent_type: 'cto' }).status, 2, 'only the main session exercises delegation');
-    assert.equal(decide(root, 'D-0003').status, 0);
+    assert.equal(exercise(root, 'D-0003', { agent_id: 'cto-1', agent_type: 'cto' }).status, 2, 'only the main session exercises delegation');
+    assert.equal(exercise(root, 'D-0003').status, 0);
     const r = cli(root, 'decision', 'decide', 'D-0003');
     assert.equal(r.status, 0);
-    assert.match(r.stdout, /DD-0001: D-0003 decided under delegation A-.*: Whole stroke vanishes/);
-    assert.equal(readLog(root, '.agent-dev/approvals.jsonl').filter((a) => a.kind === 'reversal').length, 0);
+    assert.match(r.stdout, /DD-0001: D-0003 decided under delegation A-.*: Whole stroke vanishes/, 'the CEO predictor\'s choice, never the external model\'s');
     assert.equal(readLog(root, '.agent-dev/approvals.jsonl').some((a) => a.target === 'D-0003'), false, 'a CEO decision is never a human approval');
-    assert.equal(decide(root, 'D-0003').status, 2, 'decided once');
+    assert.equal(exercise(root, 'D-0003').status, 2, 'decided once');
     approve(root, '--kind', 'reversal', '--target', 'DD-0001');
     const s = json(root, 'delegation').data;
     assert.equal(s.active, false);
@@ -365,26 +679,32 @@ describe('delegated authority, trust and revocation', () => {
     assert.match(s.revocations.join('\n'), /trust .* is below the floor/, 'a reversal is also a critical failure');
   });
 
-  test('ineligible decisions go to the human: low confidence, non-delegable kinds, assisted or thin history', () => {
+  test('ineligible decisions go to the human: low confidence, no distribution, a new cohort, non-delegable kinds or thin history', () => {
     const root = project();
-    history(root);
+    const { respond } = history(root);
     grant(root);
-    openDecision(root, 'D-0003', { id: 'D-0003' });
-    predict(root, 'D-0003', { [opts[0]]: 0.6, [opts[1]]: 0.4 });
-    const low = decide(root, 'D-0003');
-    assert.equal(low.status, 2);
-    assert.match(low.stderr, /confidence 0.6 is below the cutoff 0.8/);
-    openDecision(root, 'D-0004', { id: 'D-0004', kind: 'security' });
-    predict(root, 'D-0004', { [opts[0]]: 0.99, [opts[1]]: 0.01 });
-    assert.match(decide(root, 'D-0004').stderr, /security decisions are not delegable/);
-    openDecision(root, 'D-0005', { id: 'D-0005', category: 'toolbar' });
-    predict(root, 'D-0005', { [opts[0]]: 0.99, [opts[1]]: 0.01 });
-    assert.match(decide(root, 'D-0005').stderr, /category toolbar is not delegated/);
+    respond({
+      'ceo D-0003': llm(WHOLE, 0.6, 0.99), 'ceo D-0004': llm(WHOLE, 0.99, 0.99), 'ceo D-0005': llm(WHOLE, 0.99, 0.99),
+      'ceo D-0006': R(WHOLE, { confidence: 0.99, kind: 'self-reported' }), 'ceo D-0007': llm(WHOLE, 0.99, 0.99, 'claude-next'),
+    });
+    const refused = (id, opts, pattern) => {
+      openDecision(root, id, { id, ...opts });
+      assert.equal(predict(root, id).status, 0);
+      const r = exercise(root, id);
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, pattern);
+    };
+    refused('D-0003', {}, /confidence 0.6 is below the cutoff 0.8/);
+    refused('D-0004', { kind: 'security' }, /security decisions are not delegable/);
+    refused('D-0005', { category: 'toolbar' }, /category toolbar is not delegated/);
+    refused('D-0006', {}, /no probability distribution/);
+    refused('D-0007', {}, /0 counted decision\(s\) in the CEO predictor's current cohort/);
     const thin = project();
+    experiment(thin, { ceo: llm(WHOLE, 0.99, 0.99) }, { slots: ['ceo'] });
     grant(thin);
     openDecision(thin, 'D-0001');
-    predict(thin, 'D-0001', { [opts[0]]: 0.99, [opts[1]]: 0.01 });
-    assert.match(decide(thin, 'D-0001').stderr, /0 counted decision\(s\); the policy needs 2/);
+    assert.equal(predict(thin, 'D-0001').status, 0);
+    assert.match(exercise(thin, 'D-0001').stderr, /0 counted decision\(s\)/);
   });
 
   test('a blind audit goes to the human, and a disagreement revokes everything', () => {
@@ -392,12 +712,12 @@ describe('delegated authority, trust and revocation', () => {
     history(root);
     grant(root, { audit_rate: 1 });
     openDecision(root, 'D-0003', { id: 'D-0003' });
-    predict(root, 'D-0003', { [opts[0]]: 0.95, [opts[1]]: 0.05 });
-    const audited = decide(root, 'D-0003');
+    assert.equal(predict(root, 'D-0003').status, 0);
+    const audited = exercise(root, 'D-0003');
     assert.equal(audited.status, 2);
     assert.match(audited.stderr, /blind audit/);
     assert.equal(json(root, 'delegation').data.active, true);
-    answer(root, 'D-0003', opts[1]);
+    answer(root, 'D-0003', OPTS[1]);
     const s = json(root, 'delegation').data;
     assert.equal(s.active, false);
     assert.ok(s.revocations.includes('audit of D-0003 disagreed with the CEO'));
@@ -428,22 +748,29 @@ describe('delegated authority, trust and revocation', () => {
 });
 
 describe('protected runtime records', () => {
-  test('a Bash command cannot forge answers, but the hook\'s own concurrent records survive', () => {
+  test('a Bash command cannot forge answers or predictions, but the hook\'s own concurrent records survive', () => {
     const root = project();
+    experiment(root, { ceo: llm(WHOLE, 0.9, 0.9), external: R(WHOLE) });
     openDecision(root);
-    const forged = `${JSON.stringify({ timestamp: new Date().toISOString(), decision: 'D-0001', answer: 'Whole stroke vanishes', type: 'choice', source: 'ask-user-question' })}\n`;
+    const forged = `${JSON.stringify({ timestamp: new Date().toISOString(), decision: 'D-0001', answer: OPTS[0], type: 'choice', source: 'ask-user-question' })}\n`;
     assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: 'forge', tool_input: { command: 'echo >> outcomes' } }).status, 0);
     mkdirSync(join(root, '.agent-dev/ceo'), { recursive: true });
     appendFileSync(join(root, '.agent-dev/ceo/outcomes.jsonl'), forged);
+    appendFileSync(join(root, '.agent-dev/ceo/predictions-external.jsonl'), `${JSON.stringify({ decision: 'D-0001', status: 'ok', selected: SPLIT })}\n`);
     const post = hook(root, 'post-tool-use', { tool_name: 'Bash', tool_use_id: 'forge', tool_input: { command: 'echo >> outcomes' } });
     assert.equal(post.status, 2);
     assert.equal(readLog(root, '.agent-dev/ceo/outcomes.jsonl').length, 0);
+    assert.equal(externalLog(root).length, 0, 'only the hook writes predictions');
 
     assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: 'busy', tool_input: { command: 'npm test' } }).status, 0);
-    answer(root, 'D-0001', 'Split into two pieces');
+    assert.equal(predict(root, 'D-0001').status, 0);
+    answer(root, 'D-0001', OPTS[1]);
     assert.equal(hook(root, 'post-tool-use', { tool_name: 'Bash', tool_use_id: 'busy', tool_input: { command: 'npm test' } }).status, 0);
     assert.equal(readLog(root, '.agent-dev/ceo/outcomes.jsonl').length, 1, 'the answer the hook recorded meanwhile is kept');
-    assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Write', tool_input: { file_path: join(root, '.agent-dev/ceo/swarm.jsonl'), content: '' } }).status, 2);
+    assert.equal(ceoLog(root).length, 1, 'the predictions the hook recorded meanwhile are kept');
+    for (const f of ['swarm.jsonl', 'predictions-ceo.jsonl']) {
+      assert.equal(hook(root, 'pre-tool-use', { tool_name: 'Write', tool_input: { file_path: join(root, '.agent-dev/ceo', f), content: '' } }).status, 2);
+    }
   });
 });
 

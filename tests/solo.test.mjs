@@ -2076,7 +2076,7 @@ describe('scripts/sync.mjs --check', () => {
     ['name and description outside the frontmatter', (r) => edit(r, 'skills/reviewer/SKILL.md', (t) => t.replace(/^---\n[\s\S]*?\n---\n/, '') + '\nname: reviewer\ndescription: x\n'), /frontmatter/],
     ['missing disable-model-invocation', (r) => edit(r, 'skills/setup/SKILL.md', (t) => t.replace('disable-model-invocation: true\n', '')), /must set disable-model-invocation/],
     ['agent preloading a user-only skill', (r) => edit(r, 'agents/cto.md', (t) => t.replace('  - cto', '  - setup')), /preloads setup, which is user-invoked only/],
-    ['missing role agent', (r) => rmSync(join(r, 'agents/predictor.md')), /agents\/predictor.md is missing/],
+    ['missing role agent', (r) => rmSync(join(r, 'agents/researcher.md')), /agents\/researcher.md is missing/],
     ['invalid template', (r) => edit(r, 'templates/run-config.yaml', (t) => `${t}\nlimits: [unclosed\n`), /templates\/run-config.yaml/],
     ['role skill without its role assignment', (r) => edit(r, 'skills/tech-lead/SKILL.md', (t) => t.replace('You are a Tech Lead.', 'Coordinate the build.')), /must start, right after the frontmatter, with "You are a Tech Lead\."/],
     ['role skill without an authority section', (r) => edit(r, 'skills/qa-lead/SKILL.md', (t) => t.replace('## Outside your authority', '## Limits')), /qa-lead: role skill lacks a "## Outside your authority" section/],

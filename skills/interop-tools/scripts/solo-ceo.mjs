@@ -1,16 +1,16 @@
-import { randomInt } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   AGENT_COMMITS_FILE, CEO_DIR, ContextError, DECISIONS_DIR, DELEGATED_DECISIONS_FILE, DELEGATION_FILE, DELEGATION_TARGET, FEATURES_DIR,
-  OUTCOMES_FILE, PACKETS_FILE, PREDICTIONS_FILE, PREDICTION_STAMPS_FILE, RECORD_PATHS_OUTSIDE_PRODUCT, REFINED_VISION_FILE, SEVERITIES, STATE_DIR,
-  SWARM_FILE, UsageError, VISION_TARGET, backlogReport, currentRevision, docRevision, evaluateApproval, fileRevision, findTable, cell, globToRegExp,
-  headerField, isGitRepository, ledgerRoot, loadLedger, loadLocalIssues, operationState, operationStatus, parseYaml, readContracts, readFrictionLog, readJsonl,
-  validateProject,
+  OUTCOMES_FILE, PACKETS_FILE, PAYLOADS_DIR, PREDICTION_FILES, PREDICTORS_FILE, PREDICTION_STAMPS_FILE, PREDICTOR_INPUTS_DIR, PREDICTOR_SLOTS, RECORD_PATHS_OUTSIDE_PRODUCT,
+  REFINED_VISION_FILE, SEVERITIES, STATE_DIR, SWARM_FILE, UsageError, VISION_TARGET, backlogReport, currentRevision, docRevision, evaluateApproval, fileRevision,
+  findTable, cell, globToRegExp, headerField, isGitRepository, ledgerRoot, loadLedger, loadLocalIssues, operationState, operationStatus, parseYaml, predictionsFile,
+  readContracts, readFrictionLog, readJsonl, validateProject,
 } from './solo-lib.mjs';
 
-export const SOLO_AGENT_TYPES = ['cto', 'product-manager', 'product-analyst', 'qa-lead', 'tech-lead', 'developer', 'reviewer', 'qa-engineer', 'predictor', 'researcher'];
+export const SOLO_AGENT_TYPES = ['cto', 'product-manager', 'product-analyst', 'qa-lead', 'tech-lead', 'developer', 'reviewer', 'qa-engineer', 'researcher'];
 export const SPAWN_TABLE = {
   cto: ['tech-lead', 'reviewer', 'qa-engineer', 'product-analyst'],
   'product-manager': ['product-analyst', 'qa-lead', 'researcher'],
@@ -24,6 +24,7 @@ export const DECISION_KINDS = ['discovery', 'refinement', 'verification', 'prior
   'authority', 'security', 'budget', 'deployment', 'destructive', 'other'];
 export const DELEGABLE_KINDS = ['refinement'];
 export const EXPOSURES = ['neutral', 'assisted'];
+export const EVALUATION_CLASSES = ['preference-recall', 'preference-application', 'judgment-generalization', 'insufficient-evidence'];
 export const OPTION_FIELDS = ['Evidence', 'Risks', 'Trade-offs', 'Consequences'];
 export const RECOMMEND_OPTION = 'Need a recommendation';
 export const RECOMMEND_DESCRIPTION = 'Show me a recommendation before I decide. This decision then counts as assisted.';
@@ -135,6 +136,13 @@ function sectionLines(text, heading) {
   return { start: start + 1, body: L.slice(start + 1, end < 0 ? L.length : end) };
 }
 
+const sectionText = (text, heading) => sectionLines(text, heading)?.body.join('\n').trim() ?? '';
+
+/** The stable identifier of an option within its decision, derived from its label. */
+export function optionId(label) {
+  return String(label).normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').trim().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
+}
+
 /** The packet of a decision record: its question and options, each with a summary and the four required fields. */
 export function parsePacket(text) {
   const sec = sectionLines(text, 'Packet');
@@ -147,7 +155,7 @@ export function parsePacket(text) {
   let current = null;
   for (const l of sec.body) {
     const h = l.match(/^###\s+(.+?)\s*$/);
-    if (h) { current = { label: h[1], summary: '', fields: {} }; options.push(current); continue; }
+    if (h) { current = { id: optionId(h[1]), label: h[1], summary: '', fields: {} }; options.push(current); continue; }
     if (!current) continue;
     const f = l.match(/^-\s+([A-Za-z-]+):\s*(.*)$/);
     if (f && OPTION_FIELDS.some((k) => k.toLowerCase() === f[1].toLowerCase())) { current.fields[OPTION_FIELDS.find((k) => k.toLowerCase() === f[1].toLowerCase())] = f[2].trim(); continue; }
@@ -155,10 +163,11 @@ export function parsePacket(text) {
   }
   if (options.length < 2) problems.push('the packet needs at least two options, each a "### <label>" heading');
   if (options.length > MAX_PACKET_OPTIONS) problems.push(`the packet has ${options.length} options; at most ${MAX_PACKET_OPTIONS} fit beside "${RECOMMEND_OPTION}"`);
-  const labels = new Set();
+  const labels = new Set(); const ids = new Set();
   for (const o of options) {
     if (labels.has(o.label)) problems.push(`option "${o.label}" appears twice`);
-    labels.add(o.label);
+    else if (ids.has(o.id) || !o.id) problems.push(`option "${o.label}" needs a label whose letters and digits differ from the other options, so it has a stable identifier`);
+    labels.add(o.label); ids.add(o.id);
     if (o.label === RECOMMEND_OPTION) problems.push(`"${RECOMMEND_OPTION}" is added when the packet is presented; do not list it`);
     if (!o.summary) problems.push(`option "${o.label}" needs a one-line summary under its heading`);
     for (const k of OPTION_FIELDS) if (!nonEmpty(o.fields[k])) problems.push(`option "${o.label}" needs "- ${k}:"`);
@@ -168,22 +177,88 @@ export function parsePacket(text) {
   return { question, options, text: body, problems };
 }
 
-export const packetHash = (packet) => fileRevision(packet.text);
+export const CONTEXT_PARTS = ['Product', 'Constraints', 'Evidence', 'Uncertainties', 'Excerpts'];
+const isUrlSource = (s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
+const squash = (s) => String(s).replace(/\s+/g, ' ').trim();
 
-/** A decision record with its header, packet and problems. */
+/** The decision's shared context: the five parts every predictor receives, and the excerpts quoted from their sources. */
+export function parseContext(text) {
+  const sec = sectionLines(text, 'Context');
+  if (!sec) return { parts: {}, excerpts: [], text: '', problems: [`needs a "## Context" section with ${CONTEXT_PARTS.map((p) => `"### ${p}"`).join(', ')}; write "none" under a part that has nothing`] };
+  const raw = {}; let current = null;
+  for (const l of sec.body) {
+    const h = l.match(/^###\s+(.+?)\s*$/);
+    if (h) { current = h[1]; raw[current] = []; continue; }
+    if (current) raw[current].push(l);
+  }
+  const problems = [];
+  const parts = {};
+  for (const p of CONTEXT_PARTS) {
+    const body = raw[p]?.join('\n').trim() ?? '';
+    if (!(p in raw)) problems.push(`the Context section needs "### ${p}"`);
+    else if (!body) problems.push(`Context "### ${p}" is empty; write "none" when there is nothing`);
+    parts[p] = body;
+  }
+  for (const k of Object.keys(raw)) if (!CONTEXT_PARTS.includes(k)) problems.push(`the Context section has an unknown part "### ${k}"; use ${CONTEXT_PARTS.join(', ')}`);
+  const excerpts = [];
+  if (parts.Excerpts && strip(parts.Excerpts).toLowerCase() !== 'none') {
+    let cur = null;
+    for (const l of lines(parts.Excerpts)) {
+      const h = l.match(/^####\s+(.+?)\s*$/);
+      if (h) { cur = { source: strip(h[1]), body: [] }; excerpts.push(cur); continue; }
+      if (cur) cur.body.push(l);
+      else if (l.trim()) problems.push('each excerpt starts with "#### <path or URL>" followed by the quoted text');
+    }
+    for (const e of excerpts) {
+      const b = e.body.join('\n').trim();
+      e.text = b.replace(/^```[^\n]*\n/, '').replace(/\n```$/, '').trim();
+      delete e.body;
+      if (!e.text) problems.push(`excerpt ${e.source} has no text; quote what the decision depends on, a reference alone is not enough`);
+    }
+  }
+  return { parts, excerpts, text: sec.body.join('\n').trim(), problems };
+}
+
+/** Check each excerpt against its source file, so the payload quotes what the project actually says. */
+export function verifyExcerpts(root, excerpts) {
+  const problems = []; const verified = [];
+  for (const e of excerpts) {
+    if (isUrlSource(e.source)) { verified.push({ source: e.source, revision: null, verified: false, text: e.text }); continue; }
+    const rel = e.source.split('#')[0];
+    const abs = resolve(root, rel);
+    if (relative(root, abs).startsWith('..') || isAbsolute(relative(root, abs))) { problems.push(`excerpt ${e.source} is outside the project`); continue; }
+    if (!existsSync(abs) || !statSync(abs).isFile()) { problems.push(`excerpt ${e.source}: ${rel} does not exist`); continue; }
+    const content = readFileSync(abs, 'utf8');
+    if (!squash(content).includes(squash(e.text))) { problems.push(`excerpt ${e.source}: the quoted text is not in ${rel}; quote it exactly`); continue; }
+    verified.push({ source: e.source, revision: fileRevision(content), verified: true, text: e.text });
+  }
+  return { problems, excerpts: verified };
+}
+
+export const packetHash = (packet, context) => fileRevision(`${packet.text}\n## Context\n${context.text}`);
+const decisionList = (v) => (empty(v) ? [] : String(v).split(/[,\s]+/).map(strip).filter(Boolean));
+
+/** A decision record with its header, packet, context and problems. */
 export function readDecision(root, id) {
   const abs = join(ceoRoot(root), DECISIONS_DIR, `${id}.md`);
   if (!existsSync(abs)) return null;
   const text = readFileSync(abs, 'utf8');
   const field = (n) => headerField(text, n);
   const packet = parsePacket(text);
+  const context = parseContext(text);
   const problems = [];
   const status = field('Status')?.value; const kind = field('Kind')?.value; const exposure = field('Exposure')?.value;
+  const evaluation = strip(field('Evaluation')?.value) || null;
   if (!DECISION_STATUS.includes(status)) problems.push(`Status must be one of ${DECISION_STATUS.join(', ')}`);
   if (!DECISION_KINDS.includes(kind)) problems.push(`Kind must be one of ${DECISION_KINDS.join(', ')}`);
   if (!EXPOSURES.includes(exposure)) problems.push(`Exposure must be one of ${EXPOSURES.join(', ')}`);
+  if (!EVALUATION_CLASSES.includes(evaluation)) problems.push(`Evaluation must be one of ${EVALUATION_CLASSES.join(', ')}: what predicting it tests, judged before the answer`);
   if (exposure === 'assisted' && empty(field('Exposure reason')?.value)) problems.push('an assisted decision names its Exposure reason');
   if (!nonEmpty(field('Asked by')?.value)) problems.push('Asked by names the role that framed the decision');
+  const revises = decisionList(field('Revises')?.value);
+  const related = decisionList(field('Related')?.value);
+  for (const r of [...revises, ...related]) if (!DECISION_ID_RE.test(r)) problems.push(`Revises and Related name decision IDs such as D-0001, not "${r}"`);
+  if (revises.includes(id) || related.includes(id)) problems.push('a decision cannot revise or relate to itself');
   const approvalTarget = field('Approval target')?.value;
   let approval = null;
   if (kind === 'approval') {
@@ -194,9 +269,11 @@ export function readDecision(root, id) {
     const labels = packet.options.map((o) => o.label);
     if (labels.join('|') !== `${APPROVE_AS_PRESENTED}|${NOT_AS_PRESENTED}`) problems.push(`an approval decision has exactly the options "${APPROVE_AS_PRESENTED}" and "${NOT_AS_PRESENTED}"`);
   }
+  const framingProblems = [...packet.problems, ...context.problems];
   return {
-    id, abs, text, status, kind, exposure, category: strip(field('Category')?.value) || null, feature: strip(field('Feature')?.value) || null,
-    asked_by: field('Asked by')?.value ?? null, approval, packet, hash: packet.problems.length ? null : packetHash(packet), problems: [...problems, ...packet.problems],
+    id, abs, text, status, kind, exposure, evaluation, category: strip(field('Category')?.value) || null, feature: strip(field('Feature')?.value) || null,
+    asked_by: field('Asked by')?.value ?? null, revises, related, approval, packet, context, rationale: sectionText(text, 'Rationale'),
+    hash: framingProblems.length ? null : packetHash(packet, context), problems: [...problems, ...framingProblems],
   };
 }
 
@@ -211,24 +288,163 @@ export function nextDecisionId(root) {
   return `D-${String(n).padStart(4, '0')}`;
 }
 
-/** Log a decision's packet so its presentation and any prediction are bound to this exact text. */
+export const packets = (root) => readLog(root, PACKETS_FILE).items.map((x) => x.value);
+export const latestPacket = (root, id) => packets(root).filter((p) => p.decision === id).at(-1) ?? null;
+export const outcomes = (root) => readLog(root, OUTCOMES_FILE).items.map((x) => x.value);
+const realCategory = (c) => (empty(c) ? null : c);
+
+function ledgerOutcome(ledger, packet) {
+  const a = packet.approval;
+  if (!a) return null;
+  const after = ledger.approvals.map((e) => e.record).filter((r) => r.kind === a.kind && r.target === a.target && isIso(r.timestamp) && Date.parse(r.timestamp) > Date.parse(packet.timestamp));
+  const first = after.sort((x, y) => Date.parse(x.timestamp) - Date.parse(y.timestamp))[0];
+  if (!first) return null;
+  return { decision: packet.decision, packet_hash: packet.packet_hash, answer: first.revision === a.revision ? APPROVE_AS_PRESENTED : NOT_AS_PRESENTED, type: 'choice', source: 'ledger', approval_id: first.id, timestamp: first.timestamp };
+}
+
+/** The human's runtime-captured answer to one opened packet: a choice, a free-text answer, or a request for a recommendation. */
+function packetAnswer(packet, outs, ledger) {
+  const mine = outs.filter((o) => o.decision === packet.decision && o.packet_hash === packet.packet_hash);
+  const answer = mine.find((o) => o.type !== 'recommendation-requested') ?? (mine.length ? null : ledgerOutcome(ledger, packet));
+  return { answer: answer ?? null, recommendationRequested: mine.some((o) => o.type === 'recommendation-requested') };
+}
+
+/** Every decision linked to `id` through Revises, in either direction: answers to any of them would reveal this one. */
+function revisionChain(decisions, id) {
+  const chain = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const d of decisions) {
+      const linked = chain.has(d.id) ? d.revises : d.revises.some((r) => chain.has(r)) ? [d.id] : [];
+      for (const x of linked) if (!chain.has(x)) { chain.add(x); grew = true; }
+    }
+  }
+  return chain;
+}
+
+/**
+ * The human's earlier decisions relevant to `decision`: same category, same feature, or named in Related.
+ * Only the human's runtime-captured answers and the recorded rationale; never a prediction or an evaluation.
+ */
+export function decisionHistory(root, decision) {
+  const ledger = loadLedger(root);
+  const outs = outcomes(root);
+  const decisions = listDecisions(root);
+  const excluded = revisionChain(decisions, decision.id);
+  const byId = new Map(decisions.map((d) => [d.id, d]));
+  const category = realCategory(decision.category); const feature = realCategory(decision.feature);
+  const latestAnswered = new Map();
+  for (const packet of packets(root)) {
+    if (excluded.has(packet.decision)) continue;
+    const { answer } = packetAnswer(packet, outs, ledger);
+    if (answer) latestAnswered.set(packet.decision, { packet, answer });
+  }
+  const history = [];
+  for (const [id, { packet, answer }] of latestAnswered) {
+    const d = byId.get(id);
+    const relevant = (category && realCategory(packet.category) === category) || (feature && realCategory(packet.feature ?? d?.feature) === feature) || decision.related.includes(id);
+    if (!relevant) continue;
+    const chosen = packet.options.find((o) => o.label === answer.answer);
+    history.push({
+      decision: id, kind: packet.kind, category: realCategory(packet.category), feature: realCategory(packet.feature ?? d?.feature ?? null), question: packet.question,
+      options: packet.options.map((o) => ({ id: o.id ?? optionId(o.label), label: o.label, summary: o.summary })),
+      answer: chosen ? { type: 'choice', option_id: chosen.id ?? optionId(chosen.label), label: chosen.label } : { type: 'free-text', text: answer.answer },
+      rationale: d?.rationale || null, decided_at: answer.timestamp,
+    });
+  }
+  return history.sort((a, b) => Date.parse(a.decided_at) - Date.parse(b.decided_at) || a.decision.localeCompare(b.decision));
+}
+
+export const PAYLOAD_SCHEMA = 'solo-decision-payload/1';
+export const CONTEXT_POLICY = 'solo-context/1: decision record Context (excerpts verified against their sources), the refined vision, and the human\'s answered decisions in the same category or feature or named in Related, excluding the decision\'s own revision chain';
+export const PREDICTION_TASK = {
+  version: 'solo-predict-task/1',
+  instruction: 'Predict which option this human will choose for the decision below, using only the information in this payload. '
+    + 'Predict the human\'s choice, not the option you consider best. Select exactly one option by its id. '
+    + 'If you can, give a probability for every option id, summing to 1, and separately report your confidence in the prediction as a number from 0 to 1.',
+};
+
+/** JSON with object keys sorted at every level, so the same content always has the same bytes and hash. */
+export function canonicalJson(value) {
+  const sort = (v) => (Array.isArray(v) ? v.map(sort)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v);
+  return JSON.stringify(sort(value));
+}
+
+export const contentHash = (text) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
+const contentFile = (dir, hash, ext) => `${dir}/${hash.replace(/^sha256:/, '')}${ext}`;
+export const payloadFile = (hash) => contentFile(PAYLOADS_DIR, hash, '.json');
+export const predictorInputFile = (hash) => contentFile(PREDICTOR_INPUTS_DIR, hash, '.txt');
+
+/** Store `text` under its own hash; existing content is never rewritten. */
+export function storeContent(root, rel, text) {
+  const abs = join(ceoRoot(root), rel);
+  if (existsSync(abs)) return rel;
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, text);
+  return rel;
+}
+
+/** The immutable payload of an opened packet, checked against its hash. */
+export function readPayload(root, hash) {
+  const abs = join(ceoRoot(root), payloadFile(hash));
+  if (!existsSync(abs)) throw new ContextError(`payload ${hash} is missing from ${PAYLOADS_DIR}`);
+  const text = readFileSync(abs, 'utf8');
+  if (contentHash(text) !== hash) throw new ContextError(`payload ${payloadFile(hash)} does not match its hash; payloads are immutable`);
+  return { text, payload: JSON.parse(text) };
+}
+
+/** The canonical, self-contained payload both predictors receive: everything the decision needs, nothing about any prediction. */
+export function buildPayload(root, d, excerpts, revision) {
+  const vision = join(ceoRoot(root), REFINED_VISION_FILE);
+  const visionText = existsSync(vision) ? readFileSync(vision, 'utf8') : null;
+  return {
+    schema: PAYLOAD_SCHEMA,
+    context_policy: CONTEXT_POLICY,
+    task: PREDICTION_TASK,
+    decision: { id: d.id, revision, kind: d.kind, category: realCategory(d.category), feature: realCategory(d.feature) },
+    question: d.packet.question,
+    options: d.packet.options.map((o) => ({
+      id: o.id, label: o.label, summary: o.summary,
+      evidence: o.fields.Evidence, risks: o.fields.Risks, trade_offs: o.fields['Trade-offs'], consequences: o.fields.Consequences,
+    })),
+    context: {
+      product: d.context.parts.Product, constraints: d.context.parts.Constraints, evidence: d.context.parts.Evidence, uncertainties: d.context.parts.Uncertainties,
+      excerpts: excerpts.map((e) => ({ source: e.source, revision: e.revision, verified: e.verified, text: e.text })),
+      refined_vision: visionText === null ? null : { revision: docRevision(visionText), text: visionText },
+    },
+    history: decisionHistory(root, d),
+  };
+}
+
+/**
+ * Freeze a decision for presentation and prediction: log its packet and store its canonical payload, immutable and
+ * hashed. Reopening unchanged text changes nothing; changed text becomes a new payload revision.
+ */
 export function openDecision(root, id) {
   if (!DECISION_ID_RE.test(id)) throw new UsageError('decision IDs look like D-0001');
   const d = readDecision(root, id);
   if (!d) throw new ContextError(`${DECISIONS_DIR}/${id}.md does not exist`);
   if (d.problems.length) throw new ContextError(`${id} is not ready to present: ${d.problems.join('; ')}`);
   if (d.status !== 'open') throw new ContextError(`${id} has Status ${d.status}; set Status: open when the packet is final`);
-  const logged = packets(root).find((p) => p.decision === id && p.packet_hash === d.hash);
-  if (logged) return { packet: logged, already: true };
+  const logged = latestPacket(root, id);
+  if (logged?.packet_hash === d.hash) return { packet: logged, already: true };
+  const checked = verifyExcerpts(ceoRoot(root), d.context.excerpts);
+  if (checked.problems.length) throw new ContextError(`${id} is not ready to present: ${checked.problems.join('; ')}`);
+  const revision = packets(root).filter((p) => p.decision === id).length + 1;
+  const payload = buildPayload(root, d, checked.excerpts, revision);
+  const text = canonicalJson(payload);
+  const payloadHash = contentHash(text);
+  storeContent(root, payloadFile(payloadHash), text);
   const packet = appendLog(root, PACKETS_FILE, {
-    decision: id, packet_hash: d.hash, kind: d.kind, category: d.category, exposure: d.exposure, approval: d.approval,
-    question: d.packet.question, options: d.packet.options.map((o) => ({ label: o.label, summary: o.summary })),
+    decision: id, packet_hash: d.hash, payload_hash: payloadHash, payload_revision: revision, context_policy: CONTEXT_POLICY,
+    kind: d.kind, category: d.category, feature: d.feature, exposure: d.exposure, evaluation: d.evaluation, revises: d.revises, approval: d.approval,
+    question: d.packet.question, options: d.packet.options.map((o) => ({ id: o.id, label: o.label, summary: o.summary })),
+    history: payload.history.map((h) => h.decision), excerpts: checked.excerpts.map((e) => ({ source: e.source, revision: e.revision, verified: e.verified })),
   });
   return { packet, already: false };
 }
-
-export const packets = (root) => readLog(root, PACKETS_FILE).items.map((x) => x.value);
-export const latestPacket = (root, id) => packets(root).filter((p) => p.decision === id).at(-1) ?? null;
 
 /** What the presentation of a packet must look like in AskUserQuestion: same question, same options, the recommendation escape last. */
 export function expectedPresentation(packet) {
@@ -254,49 +470,38 @@ export function presentationProblems(packet, question, currentHash) {
 }
 
 
-/** Record the predictor's sealed probabilities for an opened packet; only the first prediction per packet counts. */
-export function predictDecision(root, id, { probabilities, model = null }) {
-  const packet = latestPacket(root, id);
-  if (!packet) throw new ContextError(`${id} has no opened packet; the presenting role runs "solo-check decision open ${id}" first`);
-  const d = readDecision(root, id);
-  if (!d || d.hash !== packet.packet_hash) throw new ContextError(`${id} changed since its packet was opened; it must be opened again before a prediction`);
-  if (outcomes(root).some((o) => o.decision === id && o.packet_hash === packet.packet_hash)) throw new ContextError(`${id} is already answered; a prediction now would not count`);
-  if (predictions(root).some((p) => p.decision === id && p.packet_hash === packet.packet_hash)) throw new ContextError(`${id} already has a prediction for this packet; only the first one counts`);
-  let probs;
-  try { probs = typeof probabilities === 'string' ? JSON.parse(probabilities) : probabilities; } catch { throw new UsageError('--probabilities takes a JSON object mapping each option label to a probability'); }
-  const labels = packet.options.map((o) => o.label);
-  if (!probs || typeof probs !== 'object' || Array.isArray(probs)) throw new UsageError('--probabilities takes a JSON object mapping each option label to a probability');
-  const keys = Object.keys(probs);
-  if (keys.length !== labels.length || labels.some((l) => !(l in probs))) throw new UsageError(`give a probability for exactly these options: ${labels.join(', ')}`);
-  if (keys.some((k) => typeof probs[k] !== 'number' || probs[k] < 0 || probs[k] > 1)) throw new UsageError('each probability is a number from 0 to 1');
-  const sum = keys.reduce((s, k) => s + probs[k], 0);
-  if (Math.abs(sum - 1) > 0.01) throw new UsageError(`probabilities must sum to 1 (they sum to ${sum.toFixed(3)})`);
-  appendLog(root, PREDICTIONS_FILE, { decision: id, packet_hash: packet.packet_hash, probabilities: probs, model });
-  return { recorded: true, decision: id };
+/** Every dispatch record of one predictor, in order, with its line index for the ordering proof. */
+export const predictionRecords = (root, slot) => readLog(root, predictionsFile(slot)).items.map((x, index) => ({ ...x.value, index }));
+
+/** Each predictor's attempts for one payload: the first successful prediction counts, failures stay on record. */
+export function slotAttempts(root, slot, payloadHash) {
+  const attempts = predictionRecords(root, slot).filter((p) => p.payload_hash === payloadHash);
+  return { attempts, ok: attempts.find((p) => p.status === 'ok') ?? null, last: attempts.at(-1) ?? null };
 }
 
-export const predictions = (root) => readLog(root, PREDICTIONS_FILE).items.map((x) => x.value);
-export const outcomes = (root) => readLog(root, OUTCOMES_FILE).items.map((x) => x.value);
-
-/** Trusted runtime only: note how many prediction lines exist now, so a later outcome can prove it came after them. */
+/** Trusted runtime only: note how many lines each predictions log has now, so a later answer can prove it came after them. */
 export function stampPredictions(root, write = appendLog) {
-  const log = readLog(root, PREDICTIONS_FILE);
-  const count = log.items.length;
-  const last = readLog(root, PREDICTION_STAMPS_FILE).items.at(-1)?.value;
-  if (!count || (last && last.lines >= count)) return null;
-  const prefix = lines(log.text).slice(0, count).join('\n');
-  return write(root, PREDICTION_STAMPS_FILE, { lines: count, sha: fileRevision(prefix) });
+  const stamps = readLog(root, PREDICTION_STAMPS_FILE).items.map((x) => x.value);
+  const written = [];
+  for (const file of PREDICTION_FILES) {
+    const log = readLog(root, file);
+    const count = log.items.length;
+    const last = stamps.filter((s) => s.file === file).at(-1);
+    if (!count || (last && last.lines >= count)) continue;
+    written.push(write(root, PREDICTION_STAMPS_FILE, { file, lines: count, sha: fileRevision(lines(log.text).slice(0, count).join('\n')) }));
+  }
+  return written;
 }
 
-/** When each prediction line was first seen by the runtime, and whether the predictions log was ever rewritten. */
+/** When each prediction line was first seen by the runtime, and whether any predictions log was rewritten. */
 export function predictionTimeline(root) {
-  const log = readLog(root, PREDICTIONS_FILE);
-  const stamps = readLog(root, PREDICTION_STAMPS_FILE).items.map((x) => x.value);
-  const L = lines(log.text);
-  const rewritten = stamps.some((s) => fileRevision(L.slice(0, s.lines).join('\n')) !== s.sha);
+  const stamps = readLog(root, PREDICTION_STAMPS_FILE).items.map((x) => x.value).filter((s) => PREDICTION_FILES.includes(s.file));
+  const texts = Object.fromEntries(PREDICTION_FILES.map((f) => [f, lines(readLog(root, f).text)]));
+  const rewrittenFiles = new Set(stamps.filter((s) => fileRevision(texts[s.file].slice(0, s.lines).join('\n')) !== s.sha).map((s) => s.file));
   return {
-    rewritten,
-    stampedAt: (index) => stamps.find((s) => s.lines > index)?.timestamp ?? null,
+    rewritten: (file) => rewrittenFiles.has(file),
+    rewrittenFiles: [...rewrittenFiles],
+    stampedAt: (file, index) => stamps.find((s) => s.file === file && s.lines > index)?.timestamp ?? null,
   };
 }
 
@@ -314,60 +519,70 @@ export function captureOutcomes(root, toolInput, toolResponse, meta = {}, write 
     const type = answer === RECOMMEND_OPTION ? 'recommendation-requested' : labels.includes(answer) ? 'choice' : 'other';
     stampPredictions(root, write);
     recorded.push(write(root, OUTCOMES_FILE, {
-      decision: q.header, packet_hash: packet.packet_hash, answer, type, source: 'ask-user-question', session_id: meta.session_id ?? null,
+      decision: q.header, packet_hash: packet.packet_hash, payload_hash: packet.payload_hash ?? null, answer, type, source: 'ask-user-question', session_id: meta.session_id ?? null,
     }));
   }
   return recorded;
 }
 
-function ledgerOutcome(ledger, packet) {
-  const a = packet.approval;
-  if (!a) return null;
-  const after = ledger.approvals.map((e) => e.record).filter((r) => r.kind === a.kind && r.target === a.target && isIso(r.timestamp) && Date.parse(r.timestamp) > Date.parse(packet.timestamp));
-  const first = after.sort((x, y) => Date.parse(x.timestamp) - Date.parse(y.timestamp))[0];
-  if (!first) return null;
-  return { decision: packet.decision, packet_hash: packet.packet_hash, answer: first.revision === a.revision ? APPROVE_AS_PRESENTED : NOT_AS_PRESENTED, type: 'choice', source: 'ledger', approval_id: first.id, timestamp: first.timestamp };
+/** Whether `id`'s current packet has an answer or a delegated decision, so a prediction now would not be prospective. */
+export function packetSettled(root, packet) {
+  return outcomes(root).some((o) => o.decision === packet.decision && o.packet_hash === packet.packet_hash)
+    || delegatedLog(root).some((x) => x.decision === packet.decision && x.packet_hash === packet.packet_hash)
+    || Boolean(ledgerOutcome(loadLedger(root), packet));
+}
+
+function slotResult(root, slot, packet, outcome, decisionExclusion, timeline) {
+  const { attempts, ok, last } = slotAttempts(root, slot, packet.payload_hash);
+  const stampedAt = ok ? timeline.stampedAt(predictionsFile(slot), ok.index) : null;
+  const outcomeAt = outcome?.timestamp ?? null;
+  const exclusion = decisionExclusion
+    ?? (!attempts.length ? 'unpredicted'
+      : !ok ? `prediction-${last.status}`
+        : timeline.rewritten(predictionsFile(slot)) ? 'predictions-rewritten'
+          : !stampedAt || !outcomeAt || Date.parse(stampedAt) >= Date.parse(outcomeAt) || Date.parse(ok.timestamp) >= Date.parse(outcomeAt) ? 'prediction-not-before-answer'
+            : null);
+  const actual = outcome?.type === 'choice' ? packet.options.find((o) => o.label === outcome.answer)?.id ?? null : null;
+  if (!ok) return { status: last?.status ?? null, attempts: attempts.length, counts: false, exclusion };
+  const probs = ok.probabilities ?? null;
+  return {
+    status: 'ok', attempts: attempts.length, selected: ok.selected, probabilities: probs, probability_kind: ok.probability_kind ?? null,
+    p_selected: probs ? probs[ok.selected] ?? null : null, confidence: ok.confidence ?? null, confidence_kind: ok.confidence_kind ?? null,
+    model: ok.model ?? null, config: ok.config ?? null, cohort: ok.cohort ?? null, telemetry: ok.telemetry ?? null, harness: ok.harness ?? null,
+    predicted_at: ok.timestamp, stamped_at: stampedAt,
+    correct: actual !== null ? ok.selected === actual : null,
+    p_actual: actual !== null && probs ? probs[actual] ?? 0 : null,
+    counts: exclusion === null, exclusion,
+  };
 }
 
 /**
- * Every opened packet joined with its first prediction and its outcome, and whether it counts for
- * calibration. Unresolved predictions are never included, so nothing here can leak one.
+ * Every opened packet that the human answered or the runtime decided, joined with each predictor's first
+ * successful prediction for its payload. Unresolved predictions are never included, so nothing here can leak one.
  */
 export function resolvedDecisions(root) {
   const ledger = loadLedger(root);
-  const preds = readLog(root, PREDICTIONS_FILE).items.map((x, index) => ({ ...x.value, index }));
   const outs = outcomes(root);
   const timeline = predictionTimeline(root);
   const delegated = delegatedLog(root);
-  const assistedDecisions = new Set(outs.filter((o) => o.type === 'recommendation-requested').map((o) => o.decision));
   const result = [];
   for (const packet of packets(root)) {
-    const outcome = outs.find((o) => o.decision === packet.decision && o.packet_hash === packet.packet_hash && o.type !== 'recommendation-requested')
-      ?? (outs.some((o) => o.decision === packet.decision && o.packet_hash === packet.packet_hash) ? null : ledgerOutcome(ledger, packet))
-      ?? null;
+    const { answer: outcome, recommendationRequested } = packetAnswer(packet, outs, ledger);
     const decided = delegated.find((x) => x.type === 'decided' && x.decision === packet.decision && x.packet_hash === packet.packet_hash) ?? null;
     if (!outcome && !decided) continue;
-    const pred = preds.find((p) => p.decision === packet.decision && p.packet_hash === packet.packet_hash) ?? null;
-    const stampedAt = pred ? timeline.stampedAt(pred.index) : null;
-    const outcomeAt = outcome?.timestamp ?? null;
-    const ranked = pred ? Object.entries(pred.probabilities).sort((a, b) => b[1] - a[1]) : [];
-    const top = ranked[0]?.[0] ?? null;
     const exclusion = !outcome ? 'delegated'
-      : packet.exposure === 'assisted' || assistedDecisions.has(packet.decision) ? 'assisted'
-        : outcome.type !== 'choice' ? 'answer-outside-options'
-          : !pred ? 'unpredicted'
-            : timeline.rewritten ? 'predictions-rewritten'
-              : !stampedAt || !outcomeAt || Date.parse(stampedAt) >= Date.parse(outcomeAt) ? 'prediction-not-before-answer'
-                : null;
+      : packet.exposure === 'assisted' || recommendationRequested ? 'assisted'
+        : outcome.type !== 'choice' ? 'revised'
+          : null;
+    const option = outcome?.type === 'choice' ? packet.options.find((o) => o.label === outcome.answer) : null;
     result.push({
-      decision: packet.decision, packet_hash: packet.packet_hash, kind: packet.kind, category: packet.category, exposure: packet.exposure,
-      options: packet.options.map((o) => o.label), question: packet.question,
-      outcome: outcome ? { answer: outcome.answer, type: outcome.type, source: outcome.source, at: outcomeAt } : null,
+      decision: packet.decision, packet_hash: packet.packet_hash, payload_hash: packet.payload_hash ?? null, payload_revision: packet.payload_revision ?? null,
+      kind: packet.kind, category: realCategory(packet.category), evaluation: packet.evaluation ?? null, exposure: packet.exposure,
+      options: packet.options.map((o) => o.id ?? optionId(o.label)), question: packet.question,
+      outcome: outcome ? { answer: outcome.answer, option_id: option ? option.id ?? optionId(option.label) : null, type: outcome.type, source: outcome.source, at: outcome.timestamp ?? null } : null,
       delegated: decided ? { id: decided.id, option: decided.option, at: decided.timestamp } : null,
-      prediction: pred ? { probabilities: pred.probabilities, model: pred.model ?? null, top, p_top: ranked[0]?.[1] ?? null, stamped_at: stampedAt } : null,
-      correct: outcome && top !== null ? outcome.answer === top : null,
-      p_actual: outcome && pred ? pred.probabilities[outcome.answer] ?? 0 : null,
-      counts: exclusion === null, exclusion,
+      predictions: Object.fromEntries(PREDICTOR_SLOTS.map((slot) => [slot, slotResult(root, slot, packet, outcome, exclusion, timeline)])),
+      exclusion,
     });
   }
   return result;
@@ -400,55 +615,200 @@ export function clopperPearsonLower(k, n, level = CONFIDENCE_LEVEL_DEFAULT) {
   return lo;
 }
 
-function scores(entries) {
-  const n = entries.length;
-  if (!n) return { n: 0, accuracy: null, brier: null, log_loss: null, brier_uniform: null, log_loss_uniform: null, skill: null, ece: null };
-  let correct = 0; let brier = 0; let logLoss = 0; let brierU = 0; let logLossU = 0;
+export const CONFIDENCE_SIGNALS = ['p_selected', 'confidence'];
+
+/** Reliability, expected calibration error and precision/coverage at cutoffs for one confidence signal. */
+function signalCalibration(entries, signal, level, cutoffs) {
+  const xs = entries.filter((e) => typeof e[signal] === 'number');
+  const n = xs.length;
+  if (!n) return { n: 0, ece: null, reliability: [], thresholds: [] };
   const bins = Array.from({ length: 10 }, () => ({ n: 0, conf: 0, correct: 0 }));
-  for (const e of entries) {
-    const opts = e.options; const k = opts.length;
-    if (e.correct) correct++;
-    for (const o of opts) {
-      const y = o === e.outcome.answer ? 1 : 0;
-      brier += ((e.prediction.probabilities[o] ?? 0) - y) ** 2;
+  for (const e of xs) {
+    const b = bins[Math.min(9, Math.floor(e[signal] * 10))];
+    b.n++; b.conf += e[signal]; b.correct += e.correct ? 1 : 0;
+  }
+  return {
+    n,
+    ece: bins.reduce((s, b) => s + (b.n ? (b.n / n) * Math.abs(b.correct / b.n - b.conf / b.n) : 0), 0),
+    reliability: bins.map((b, i) => ({ bin: `${i / 10}-${(i + 1) / 10}`, n: b.n, mean_confidence: b.n ? b.conf / b.n : null, accuracy: b.n ? b.correct / b.n : null })).filter((b) => b.n),
+    thresholds: cutoffs.map((cutoff) => {
+      const above = xs.filter((e) => e[signal] >= cutoff);
+      const k = above.filter((e) => e.correct).length;
+      return { cutoff, n: above.length, correct: k, coverage: above.length / n, precision: above.length ? k / above.length : null, lower_bound: clopperPearsonLower(k, above.length, level) };
+    }),
+  };
+}
+
+const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+const median = (xs) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+/** Accuracy, proper scores where a full distribution exists, both confidence signals, approval errors, latency and cost. */
+export function scores(entries, { level = CONFIDENCE_LEVEL_DEFAULT, cutoffs = CUTOFFS } = {}) {
+  const n = entries.length;
+  const probabilistic = entries.filter((e) => e.probabilities);
+  let brier = 0; let logLoss = 0; let brierU = 0; let logLossU = 0;
+  for (const e of probabilistic) {
+    const k = e.options.length;
+    for (const o of e.options) {
+      const y = o === e.actual ? 1 : 0;
+      brier += ((e.probabilities[o] ?? 0) - y) ** 2;
       brierU += (1 / k - y) ** 2;
     }
     logLoss += -Math.log(Math.max(e.p_actual, 1e-6));
     logLossU += Math.log(k);
-    const b = bins[Math.min(9, Math.floor(e.prediction.p_top * 10))];
-    b.n++; b.conf += e.prediction.p_top; b.correct += e.correct ? 1 : 0;
   }
-  const ece = bins.reduce((s, b) => s + (b.n ? (b.n / n) * Math.abs(b.correct / b.n - b.conf / b.n) : 0), 0);
+  const m = probabilistic.length;
+  const approvals = entries.filter((e) => e.kind === 'approval');
+  const approveId = optionId(APPROVE_AS_PRESENTED);
+  const actualApproved = approvals.filter((e) => e.actual === approveId);
+  const actualRejected = approvals.filter((e) => e.actual !== approveId);
+  const falseApprovals = actualRejected.filter((e) => e.selected === approveId).length;
+  const falseRejections = actualApproved.filter((e) => e.selected !== approveId).length;
+  const tele = (key) => entries.map((e) => e.telemetry?.[key]).filter((v) => typeof v === 'number');
+  const harnessLatency = entries.map((e) => e.harness?.latency_ms).filter((v) => typeof v === 'number');
+  const costs = tele('cost_usd');
   return {
-    n, accuracy: correct / n, brier: brier / n, log_loss: logLoss / n, brier_uniform: brierU / n, log_loss_uniform: logLossU / n,
-    skill: brierU ? 1 - brier / brierU : null, ece,
-    reliability: bins.map((b, i) => ({ bin: `${i / 10}-${(i + 1) / 10}`, n: b.n, mean_confidence: b.n ? b.conf / b.n : null, accuracy: b.n ? b.correct / b.n : null })).filter((b) => b.n),
+    n, accuracy: n ? entries.filter((e) => e.correct).length / n : null,
+    probabilistic: m, brier: m ? brier / m : null, log_loss: m ? logLoss / m : null, brier_uniform: m ? brierU / m : null, log_loss_uniform: m ? logLossU / m : null,
+    skill: m && brierU ? 1 - brier / brierU : null,
+    calibration: Object.fromEntries(CONFIDENCE_SIGNALS.map((s) => [s, signalCalibration(entries, s, level, cutoffs)])),
+    approvals: approvals.length ? {
+      n: approvals.length, false_approvals: falseApprovals, false_rejections: falseRejections,
+      false_approval_rate: actualRejected.length ? falseApprovals / actualRejected.length : null,
+      false_rejection_rate: actualApproved.length ? falseRejections / actualApproved.length : null,
+    } : null,
+    cost_latency: {
+      model_latency_ms: { n: tele('latency_ms').length, mean: mean(tele('latency_ms')), median: median(tele('latency_ms')) },
+      harness_latency_ms: { n: harnessLatency.length, mean: mean(harnessLatency), median: median(harnessLatency) },
+      cost_usd: { n: costs.length, total: costs.length ? costs.reduce((a, b) => a + b, 0) : null, mean: mean(costs) },
+      input_tokens: { n: tele('input_tokens').length, mean: mean(tele('input_tokens')) },
+      output_tokens: { n: tele('output_tokens').length, mean: mean(tele('output_tokens')) },
+    },
   };
 }
 
-function coverage(entries, level, cutoffs = CUTOFFS) {
-  return cutoffs.map((cutoff) => {
-    const above = entries.filter((e) => e.prediction.p_top >= cutoff);
-    const k = above.filter((e) => e.correct).length;
-    return { cutoff, n: above.length, correct: k, coverage: entries.length ? above.length / entries.length : null, precision: above.length ? k / above.length : null, lower_bound: clopperPearsonLower(k, above.length, level) };
-  });
+const groupBy = (xs, key) => { const m = new Map(); for (const x of xs) { const k = key(x) ?? 'unknown'; m.set(k, [...(m.get(k) ?? []), x]); } return m; };
+const scoredEntry = (r, p) => ({ ...p, decision: r.decision, kind: r.kind, category: r.category, evaluation: r.evaluation, options: r.options, actual: r.outcome.option_id });
+
+/** How often each predictor answered when asked, from every dispatch record, failures included. */
+function availability(root, slot) {
+  const byPayload = groupBy(predictionRecords(root, slot), (p) => `${p.decision} ${p.payload_hash}`);
+  const statuses = {};
+  let succeeded = 0;
+  for (const attempts of byPayload.values()) {
+    if (attempts.some((a) => a.status === 'ok')) succeeded++;
+    for (const a of attempts) statuses[a.status] = (statuses[a.status] ?? 0) + 1;
+  }
+  return { payloads: byPayload.size, succeeded, failure_rate: byPayload.size ? 1 - succeeded / byPayload.size : null, attempts: statuses };
 }
 
-/** Calibration of the CEO's sealed predictions against the human's neutral, runtime-captured answers, per category and overall. */
-export function calibrationReport(root, { level = CONFIDENCE_LEVEL_DEFAULT, cutoffs = CUTOFFS } = {}) {
-  const all = resolvedDecisions(root).filter((r) => r.outcome);
-  const counted = all.filter((r) => r.counts);
-  const excluded = {};
-  for (const r of all) if (!r.counts) excluded[r.exclusion] = (excluded[r.exclusion] ?? 0) + 1;
-  const categories = [...new Set(counted.map((r) => r.category ?? 'uncategorized'))].sort();
-  const summarize = (entries) => ({ ...scores(entries), coverage: coverage(entries, level, cutoffs) });
+/**
+ * The shadow-prediction experiment: each predictor's accuracy and calibration per cohort (model, version and
+ * configuration, task and context policy), and a matched comparison on decisions both predicted from the same payload.
+ * Only the human's neutral, runtime-captured answers count; every exclusion is counted, never dropped.
+ */
+export function calibrationReport(root, { level = CONFIDENCE_LEVEL_DEFAULT, cutoffs = CUTOFFS, slots = PREDICTOR_SLOTS } = {}) {
+  const answered = resolvedDecisions(root).filter((r) => r.outcome);
+  const eligible = answered.filter((r) => !r.exclusion);
+  const decisionExcluded = {};
+  for (const r of answered) if (r.exclusion) decisionExcluded[r.exclusion] = (decisionExcluded[r.exclusion] ?? 0) + 1;
+  const opts = { level, cutoffs };
+  const summarize = (entries) => ({
+    ...scores(entries, opts),
+    by_category: Object.fromEntries([...groupBy(entries, (e) => e.category ?? 'uncategorized')].sort().map(([k, v]) => [k, scores(v, opts)])),
+    by_evaluation: Object.fromEntries([...groupBy(entries, (e) => e.evaluation ?? 'unclassified')].sort().map(([k, v]) => [k, scores(v, opts)])),
+  });
+  const predictors = {};
+  for (const slot of slots) {
+    const missing = {};
+    const counted = [];
+    for (const r of eligible) {
+      const p = r.predictions[slot];
+      if (p.counts) counted.push(scoredEntry(r, p));
+      else missing[p.exclusion] = (missing[p.exclusion] ?? 0) + 1;
+    }
+    predictors[slot] = {
+      availability: availability(root, slot), eligible: eligible.length, counted: counted.length, missing,
+      cohorts: [...groupBy(counted, (e) => e.cohort)].map(([cohort, entries]) => ({ cohort, model: entries[0].model, config: entries[0].config, ...summarize(entries) })),
+    };
+  }
+  const pairs = groupBy(eligible.filter((r) => slots.every((s) => r.predictions[s].counts)), (r) => slots.map((s) => r.predictions[s].cohort).join(' | '));
+  const matched = [...pairs].map(([key, rows]) => {
+    const [a, b] = slots;
+    const agree = rows.filter((r) => r.predictions[a].selected === r.predictions[b].selected);
+    const disagree = rows.filter((r) => r.predictions[a].selected !== r.predictions[b].selected);
+    const acc = (rs, s) => (rs.length ? rs.filter((r) => r.predictions[s].correct).length / rs.length : null);
+    return {
+      cohorts: Object.fromEntries(slots.map((s) => [s, rows[0].predictions[s].cohort])), n: rows.length,
+      accuracy: Object.fromEntries(slots.map((s) => [s, acc(rows, s)])),
+      agreement_rate: agree.length / rows.length,
+      when_agree: { n: agree.length, accuracy: acc(agree, a) },
+      when_disagree: {
+        n: disagree.length,
+        correct: Object.fromEntries(slots.map((s) => [s, disagree.filter((r) => r.predictions[s].correct).length])),
+        neither: disagree.filter((r) => slots.every((s) => !r.predictions[s].correct)).length,
+      },
+      key,
+    };
+  }).map(({ key, ...rest }) => rest);
+  const limits = [];
+  if (!eligible.length) limits.push('no neutral, answered decisions yet: predictive performance is unknown');
+  else limits.push(`${eligible.length} neutral answered decision(s): the precision lower bounds are at ${Math.round(level * 100)}% confidence and do not establish future reliability`);
+  limits.push('cohorts are never pooled: a change of model, version, configuration, task or context policy starts a new cohort');
+  limits.push('self-reported probabilities and confidence are measurements to calibrate, not calibrated values');
+  limits.push('predictive accuracy is not organizational trust and grants no authority');
+  return { confidence_level: level, answered: answered.length, eligible: eligible.length, excluded: decisionExcluded, predictors, matched, limits };
+}
+
+
+export const PREDICT_TRANSPORTS = ['claude', 'command', 'http'];
+export const MAX_PREDICT_TIMEOUT_SECONDS = 300;
+
+/**
+ * The shadow predictors the human configured in predictors.yaml, one per slot. A missing file or slot means that
+ * predictor is not part of the experiment; a slot with problems is still dispatched, and records itself unavailable.
+ */
+export function predictorConfig(root) {
+  const abs = join(ceoRoot(root), PREDICTORS_FILE);
+  const slots = Object.fromEntries(PREDICTOR_SLOTS.map((s) => [s, null]));
+  if (!existsSync(abs)) return { exists: false, slots, problems: [] };
+  let doc;
+  try { doc = parseYaml(readFileSync(abs, 'utf8'), PREDICTORS_FILE); } catch (e) { return { exists: true, slots, problems: [e.message] }; }
+  const problems = [];
+  for (const k of Object.keys(doc ?? {})) if (!PREDICTOR_SLOTS.includes(k)) problems.push(`unknown predictor slot "${k}"; the slots are ${PREDICTOR_SLOTS.join(' and ')}`);
+  for (const slot of PREDICTOR_SLOTS) {
+    const c = doc?.[slot];
+    if (c === null || c === undefined || c?.enabled === false) continue;
+    const mine = [];
+    if (typeof c !== 'object' || Array.isArray(c)) { problems.push(`${slot}: must be a mapping`); slots[slot] = { transport: null, problems: [`${slot} is not a mapping`] }; continue; }
+    if (!PREDICT_TRANSPORTS.includes(c.transport)) mine.push(`transport must be one of ${PREDICT_TRANSPORTS.join(', ')}`);
+    const timeout = c.timeout_seconds;
+    if (typeof timeout !== 'number' || timeout <= 0 || timeout > MAX_PREDICT_TIMEOUT_SECONDS) mine.push(`timeout_seconds must be a number from 1 to ${MAX_PREDICT_TIMEOUT_SECONDS}`);
+    if (c.transport === 'claude' && !nonEmpty(c.model)) mine.push('a claude predictor names its model');
+    if (c.transport === 'command' && (!Array.isArray(c.command) || !c.command.length || c.command.some((x) => !nonEmpty(String(x ?? ''))))) mine.push('a command predictor lists its command as [program, arg, ...]');
+    if (c.transport === 'http' && !/^https?:\/\//.test(String(c.url ?? ''))) mine.push('an http predictor names its url (http:// or https://)');
+    if (c.headers !== undefined && c.headers !== null && (typeof c.headers !== 'object' || Array.isArray(c.headers) || Object.values(c.headers).some((v) => !/^[A-Z_][A-Z0-9_]*$/.test(String(v))))) {
+      mine.push('headers maps each header name to the environment variable that holds its value, never to the value itself');
+    }
+    for (const m of mine) problems.push(`${slot}: ${m}`);
+    slots[slot] = { ...c, slot, timeout_seconds: timeout, problems: mine };
+  }
+  return { exists: true, slots, problems };
+}
+
+export const configuredSlots = (root) => PREDICTOR_SLOTS.filter((s) => predictorConfig(root).slots[s]);
+
+/** What the presenter may know about a decision's predictions before the answer: which predictors were dispatched and whether they answered, never what. */
+export function predictionStatus(root, id) {
+  const packet = latestPacket(root, id);
+  if (!packet) throw new ContextError(`${id} has no opened packet; run "solo-check decision open ${id}" first`);
+  const config = predictorConfig(root);
   return {
-    confidence_level: level, resolved: all.length, counted: counted.length, excluded,
-    overall: summarize(counted),
-    by_category: Object.fromEntries(categories.map((c) => [c, summarize(counted.filter((r) => (r.category ?? 'uncategorized') === c))])),
-    limits: counted.length
-      ? [`${counted.length} counted decision(s) can show precision no higher than the lower bounds above at ${Math.round(level * 100)}% confidence; they do not establish future reliability`]
-      : ['no counted decisions yet: calibration is unknown'],
+    decision: id, payload_hash: packet.payload_hash ?? null, payload_revision: packet.payload_revision ?? null,
+    predictors: PREDICTOR_SLOTS.filter((s) => config.slots[s] || slotAttempts(root, s, packet.payload_hash).attempts.length).map((slot) => {
+      const { attempts, ok, last } = slotAttempts(root, slot, packet.payload_hash);
+      return { slot, configured: Boolean(config.slots[slot]), dispatched: attempts.length > 0, status: ok ? 'recorded' : last ? last.status : 'not dispatched' };
+    }),
   };
 }
 
@@ -535,7 +895,12 @@ export function delegationStatus(root) {
   return { active: !reasons.length && !revocations.length, grant: grant?.valid ? grant.approval : null, reasons, revocations, trust: trust.trust, policy };
 }
 
-/** Whether the CEO may decide `id` itself now; the runtime, never the CEO, also draws the blind audit sample. */
+export const DELEGATED_SLOT = 'ceo';
+
+/**
+ * Whether the CEO may decide `id` itself now, judged on the CEO predictor's own cohort history only; the
+ * external predictor never decides. The runtime, never the CEO, also draws the blind audit sample.
+ */
 export function decisionEligibility(root, id, { draw = () => randomInt(0, 1_000_000) / 1_000_000 } = {}) {
   const status = delegationStatus(root);
   const reasons = [...status.reasons, ...status.revocations];
@@ -548,28 +913,28 @@ export function decisionEligibility(root, id, { draw = () => randomInt(0, 1_000_
     if (d.exposure !== 'neutral') reasons.push(`${id} is assisted`);
     if (!status.policy?.categories?.some((c) => c.id === d.category)) reasons.push(`category ${d.category ?? '(none)'} is not delegated`);
   }
-  const resolved = resolvedDecisions(root);
-  if (packet && (outcomes(root).some((o) => o.decision === id && o.packet_hash === packet.packet_hash)
-    || delegatedLog(root).some((x) => x.decision === id && x.packet_hash === packet.packet_hash))) reasons.push(`${id} is already answered, decided or selected for audit`);
-  const preds = predictions(root);
-  const pred = packet ? preds.find((p) => p.decision === id && p.packet_hash === packet.packet_hash) : null;
-  if (!pred) reasons.push(`${id} has no sealed prediction`);
-  const ranked = pred ? Object.entries(pred.probabilities).sort((a, b) => b[1] - a[1]) : [];
+  if (packet && packetSettled(root, packet)) reasons.push(`${id} is already answered, decided or selected for audit`);
+  const pred = packet?.payload_hash ? slotAttempts(root, DELEGATED_SLOT, packet.payload_hash).ok : null;
+  if (!pred) reasons.push(`${id} has no successful CEO prediction`);
+  const pSelected = pred?.probabilities ? pred.probabilities[pred.selected] ?? null : null;
+  if (pred && pSelected === null) reasons.push('the CEO prediction has no probability distribution, so its confidence cannot be checked');
   const policy = status.policy;
-  if (pred && typeof policy?.confidence_cutoff === 'number' && ranked[0][1] < policy.confidence_cutoff) reasons.push(`confidence ${ranked[0][1]} is below the cutoff ${policy.confidence_cutoff}`);
-  if (d && policy && !DELEGATION_NUMBERS.some((k) => typeof policy[k] !== 'number')) {
-    const history = resolved.filter((r) => r.counts && (r.category ?? 'uncategorized') === d.category);
-    const above = history.filter((r) => r.prediction.p_top >= policy.confidence_cutoff);
-    const k = above.filter((r) => r.correct).length;
+  if (pSelected !== null && typeof policy?.confidence_cutoff === 'number' && pSelected < policy.confidence_cutoff) reasons.push(`confidence ${pSelected} is below the cutoff ${policy.confidence_cutoff}`);
+  if (d && pred && policy && !DELEGATION_NUMBERS.some((k) => typeof policy[k] !== 'number')) {
+    const history = resolvedDecisions(root).filter((r) => !r.exclusion && r.predictions[DELEGATED_SLOT].counts && r.category === realCategory(d.category)
+      && r.predictions[DELEGATED_SLOT].cohort === pred.cohort).map((r) => scoredEntry(r, r.predictions[DELEGATED_SLOT]));
+    const above = history.filter((e) => typeof e.p_selected === 'number' && e.p_selected >= policy.confidence_cutoff);
+    const k = above.filter((e) => e.correct).length;
     const lower = clopperPearsonLower(k, above.length, policy.confidence_level);
     const skill = scores(history).skill;
-    if (history.length < policy.min_decisions) reasons.push(`category ${d.category} has ${history.length} counted decision(s); the policy needs ${policy.min_decisions}`);
+    if (history.length < policy.min_decisions) reasons.push(`category ${d.category} has ${history.length} counted decision(s) in the CEO predictor's current cohort; the policy needs ${policy.min_decisions}`);
     if (lower < policy.precision_lower_bound) reasons.push(`precision at or above ${policy.confidence_cutoff} has lower bound ${lower.toFixed(4)} (${k}/${above.length}); the policy needs ${policy.precision_lower_bound}`);
     if (skill === null || skill < policy.min_skill) reasons.push(`skill over the uniform baseline is ${skill === null ? 'unknown' : skill.toFixed(3)}; the policy needs ${policy.min_skill}`);
   }
   const eligible = !reasons.length;
+  const label = pred ? packet.options.find((o) => (o.id ?? optionId(o.label)) === pred.selected)?.label ?? null : null;
   return {
-    eligible, reasons, decision: id, packet_hash: packet?.packet_hash ?? null, option: ranked[0]?.[0] ?? null, confidence: ranked[0]?.[1] ?? null,
+    eligible, reasons, decision: id, packet_hash: packet?.packet_hash ?? null, option: label, confidence: pSelected,
     delegation: status.grant?.id ?? null, policy_revision: delegationPolicy(root).revision,
     audit: eligible && typeof policy?.audit_rate === 'number' ? draw() < policy.audit_rate : false,
   };
@@ -705,7 +1070,11 @@ export function lifecycleReport(root) {
     if (d.status !== 'open') continue;
     const packet = latestPacket(root, d.id);
     if (!packet || packet.packet_hash !== d.hash) actions.push({ owner: d.asked_by ?? 'ceo', action: 'open-packet', decision: d.id, message: `run "solo-check decision open ${d.id}" before it is presented` });
-    else if (!answered.has(`${d.id} ${packet.packet_hash}`)) actions.push({ owner: 'ceo', action: 'present', decision: d.id, message: `predict, then present ${d.id}${d.problems.length ? ` (problems: ${d.problems.join('; ')})` : ''}` });
+    else if (!answered.has(`${d.id} ${packet.packet_hash}`)) {
+      const undispatched = configuredSlots(root).filter((slot) => !slotAttempts(root, slot, packet.payload_hash).attempts.length);
+      const step = undispatched.length ? `run "solo decision predict ${d.id}" on its own (${undispatched.join(', ')} not yet dispatched), then present it` : `present ${d.id}`;
+      actions.push({ owner: 'ceo', action: 'present', decision: d.id, message: `${step}${d.problems.length ? ` (problems: ${d.problems.join('; ')})` : ''}` });
+    }
   }
   for (const x of st.human_decisions) {
     if (x.type === 'refinement') actions.push({ owner: 'product-manager', action: 'refine', message: x.message, blocks: x.blocks ?? [] });
@@ -788,10 +1157,27 @@ export function validateCeoRecords(root) {
       if (d.status === 'delegated' && !delegatedLog(root).some((x) => x.type === 'decided' && x.decision === d.id)) err(rel, null, `${d.id} is marked delegated, but the runtime recorded no delegated decision for it`);
     }
   }
-  for (const rel of [PACKETS_FILE, PREDICTIONS_FILE, OUTCOMES_FILE, PREDICTION_STAMPS_FILE, DELEGATED_DECISIONS_FILE, SWARM_FILE, AGENT_COMMITS_FILE]) {
+  for (const rel of [PACKETS_FILE, ...PREDICTION_FILES, OUTCOMES_FILE, PREDICTION_STAMPS_FILE, DELEGATED_DECISIONS_FILE, SWARM_FILE, AGENT_COMMITS_FILE]) {
     for (const e of readLog(root, rel).errors) errors.push(e);
   }
-  if (predictionTimeline(root).rewritten) err(PREDICTIONS_FILE, null, 'the predictions log was changed after the runtime stamped it; predictions are append-only, so none of them count until it is restored');
+  for (const file of predictionTimeline(root).rewrittenFiles) err(file, null, 'this predictions log was changed after the runtime stamped it; predictions are written only by the hook, so none of them count until it is restored');
+  const payloadChecked = new Map();
+  const payloadProblem = (hash) => {
+    if (!payloadChecked.has(hash)) { try { readPayload(root, hash); payloadChecked.set(hash, null); } catch (e) { payloadChecked.set(hash, e.message); } }
+    return payloadChecked.get(hash);
+  };
+  for (const p of packets(root)) if (p.payload_hash && payloadProblem(p.payload_hash)) err(PACKETS_FILE, null, `${p.decision}: ${payloadProblem(p.payload_hash)}`);
+  for (const slot of PREDICTOR_SLOTS) {
+    for (const r of predictionRecords(root, slot)) {
+      if (r.payload_hash && payloadProblem(r.payload_hash)) err(predictionsFile(slot), null, `${r.decision}: ${payloadProblem(r.payload_hash)}`);
+      const input = r.harness?.input;
+      if (input?.stored && (!existsSync(join(root, input.stored)) || contentHash(readFileSync(join(root, input.stored), 'utf8')) !== input.sha256)) {
+        err(predictionsFile(slot), null, `${r.decision}: the stored predictor input ${input.stored} is missing or does not match its hash`);
+      }
+    }
+  }
+  const config = predictorConfig(root);
+  for (const p of config.problems) err(PREDICTORS_FILE, null, p);
   const policyFile = join(root, DELEGATION_FILE);
   if (existsSync(policyFile)) {
     const { problems } = delegationPolicy(root);
