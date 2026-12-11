@@ -12,7 +12,8 @@ slices: []
 # Record selected model, native effort mapping, execution path, delegation/review rationale,
 # actual start/finish, elapsed time, outcome and handoff evidence.
 # Each slice: id, title, requirement_refs, depends_on, ownership, acceptance,
-# verification_commands, interop_refs, risks, status, evidence_refs, issue_refs.
+# verification_commands, interop_refs, risks, status, evidence_refs, issue_refs (tracker issues the slice raised or resolves).
+# A slice cannot become verified or accepted while an open defect issue covers one of its requirement_refs.
 # Slice status: planned | in-progress | blocked | failed | capped | timed-out | verified | accepted.
 # A verified or accepted slice needs evidence_refs that exist in the project.
 # Persist counters centrally; a new worker never resets a defect's count.

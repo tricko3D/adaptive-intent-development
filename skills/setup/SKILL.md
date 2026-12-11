@@ -24,14 +24,14 @@ Summarize what is present and missing. Then take the sections in order, one answ
 
 **A. Issue tracker.** Where issues for this project live. Skills file defects, unresolved review findings, verification gaps, deferred decisions and harness proposals there, so they outlive the session and the PR. Recommend GitHub when a remote points at GitHub, GitLab when one points at GitLab, and local markdown otherwise. Options:
 
-- **GitHub:** GitHub Issues through `gh` ([template](assets/issue-tracker-github.md)).
-- **GitLab:** GitLab Issues through `glab` ([template](assets/issue-tracker-gitlab.md)).
+- **GitHub:** GitHub Issues through `gh`, with labels, native blocking and sub-issues; `solo-check sync-issues` mirrors issues labelled `solo:<type>` into `.agent-dev/issues/` so their links are validated offline ([template](assets/issue-tracker-github.md)).
+- **GitLab:** GitLab Issues through `glab`, not mirrored, so links to them are not validated ([template](assets/issue-tracker-gitlab.md)).
 - **Local markdown:** one file per issue in `.agent-dev/issues/`, validated by `solo-check` ([template](assets/issue-tracker-local.md), [issue shape](assets/issue.md)). Good for solo work or a repository without a remote.
 - **Other** (Jira, Linear and so on): the developer describes the workflow in a paragraph, and you write it as prose under `Tracker: other`, covering the same conventions as the templates.
 
 A GitHub or GitLab tracker needs a reachable repository. Confirm it with `gh repo view <repo> --json nameWithOwner` or `glab repo view <repo>` from this directory, and record it as `Repository:`. In a fork, confirm with the developer which repository receives issues. If the check fails, stop and say what is missing.
 
-**B. Filing authority.** Only for a GitHub, GitLab or other remote tracker; a local tracker is part of the repository and is always `autonomous`. Writing to a remote tracker is publishing outside the repository, so it needs the developer's standing authority. Recommend `draft-only`: agents write drafts to `.agent-dev/issue-drafts/` and list them, and the developer files them. `autonomous` lets agents create, comment on and close issues themselves. Record the answer as `Filing:`. Never infer it.
+**B. Filing authority.** Only for a GitHub, GitLab or other remote tracker; a local tracker is part of the repository and is always `autonomous`. Writing to a remote tracker is publishing outside the repository, so it needs the developer's standing authority. Recommend `draft-only`: agents write drafts to `.agent-dev/issue-drafts/` and list them, and the developer files them. `autonomous` lets agents create, comment on and close issues themselves. Record the answer as `Filing:`. Never infer it. In Claude Code, the SoloFactory hook blocks commands that write to GitHub or GitLab while `Filing` is `draft-only`.
 
 **C. Domain context.** Default to single-context: one `GLOSSARY.md` and `docs/adr/` at the root. Write it without asking. Offer multi-context, with a root `GLOSSARY-MAP.md` pointing to one glossary per context, only when exploration found several bounded contexts, and confirm the layout. Do not create the glossary or ADR files now; `refine` creates them when a term or decision is settled ([template](assets/domain.md)).
 
@@ -55,7 +55,7 @@ On a GitHub or GitLab tracker with `autonomous` filing, also list the `solo:<typ
 
 ## 4. Write
 
-Write the two files. Edit `CLAUDE.md` if it exists, otherwise `AGENTS.md`; if neither exists, ask which one to create. Never create one when the other exists. Replace an existing `## Agent skills` section in place rather than appending a second one, and leave the rest of the file untouched. Create labels only if the developer said yes in step 3.
+Write the two files. Edit `CLAUDE.md` if it exists, otherwise `AGENTS.md`; if neither exists, ask which one to create. Never create one when the other exists. Replace an existing `## Agent skills` section in place rather than appending a second one, and leave the rest of the file untouched. Create labels only if the developer said yes in step 3. On GitHub, run [`solo-check`](scripts/solo-check.mjs) `sync-issues` to build the mirror; it only reads from GitHub. Existing issues join the mirror once they carry a `solo:<type>` label, so tell the developer which open issues they may want to label.
 
 Run [`solo-check`](scripts/solo-check.mjs) `validate` and report what it finds. Switching from local markdown to a remote tracker leaves `.agent-dev/issues/` in place; ask whether to migrate the open issues (filing them under the new policy) or keep them as history.
 

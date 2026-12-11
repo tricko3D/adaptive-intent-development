@@ -21,5 +21,6 @@ reproduction_ref: null
 logs_ref: null
 observed_side_effects: []
 findings: []
+issue_refs: [] # tracker issues filed for these findings and gaps: I-0007, or "#123" (quoted)
 coverage_gaps: []
 cleanup_result: null

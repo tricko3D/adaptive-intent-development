@@ -72,15 +72,25 @@ Setup records where the project tracks issues, whether agents may file them, and
 
 The "You" restriction relies on `disable-model-invocation`, which not every agent honours.
 
+## Issues and domain context
+
+`/setup` picks the issue tracker. Skills file defects, unrepaired findings, verification gaps, deferred decisions and harness proposals there, and read the open issues before refining or building.
+
+- **GitHub** is the source of truth for its issues. Agents use `gh` with labels (`solo:defect`, `solo:gap`, `solo:decision`, `solo:follow-up`, `solo:harness`), native blocking and sub-issues. `solo sync-issues` mirrors every labelled issue into `.agent-dev/issues/GH-<number>.md`, so agents read issue context without the network and `solo validate` checks each issue's links offline. Add a `solo:<type>` label to bring a human-filed issue into the workflow.
+- **Local markdown** keeps one validated file per issue in `.agent-dev/issues/`.
+- **GitLab** uses `glab`; its issues are not mirrored, so only the format of references to them is checked.
+
+Issues link both ways: an issue names its feature, requirements and blockers, and the PFS `Issues` line, the VFS `Issue` column and `issue_refs` in run plans and replay sessions cite issues. Closing an issue as wontfix, or settling a decision, cites the developer's `decision` approval for that issue ID. `Filing: draft-only` keeps agents from writing to a remote tracker; they leave drafts in `.agent-dev/issue-drafts/` instead. `.agent-dev/domain.md` points every skill at the glossary and ADRs.
+
 ## Enforcement
 
 The record checker (Node 26 or later, no dependencies) checks the records mechanically. It is the `solo` command when installed from npm, and `solo-check.mjs` in each skill's `scripts/` folder and in `runtime/`; both take the same commands, described in [The solo command](#the-solo-command).
 
-`validate` rejects, among other things: an approved spec without a matching developer approval or changed since approval; a verified claim, slice or replay session without its revision or with evidence that does not exist; a feature folder missing from the index; an interop flag that is not a YAML boolean; `developer_acceptance_required: false`; a retired mechanism without measurements; an active mechanical architecture rule without a check command; an issue tracker without a known `Tracker`, a `Filing` policy or, for GitHub and GitLab, a `Repository`; a local issue with an unknown status, type, feature, requirement or blocker, a blocked issue that names no blocker, or a closed issue without a resolution.
+`validate` rejects, among other things: an approved spec without a matching developer approval or changed since approval; a verified claim, slice or replay session without its revision or with evidence that does not exist; a feature folder missing from the index; an interop flag that is not a YAML boolean; `developer_acceptance_required: false`; a retired mechanism without measurements; an active mechanical architecture rule without a check command; an issue tracker without a known `Tracker`, a `Filing` policy or, for GitHub and GitLab, a `Repository`; a local or mirrored GitHub issue with an unknown status, type, feature, requirement or blocker, a blocked issue that names no blocker, a closed issue without a resolution, or a wontfix or settled decision without the developer's `decision` approval; an issue cited by a PFS `Issues` line, a VFS `Issue` column, a slice's or replay session's `issue_refs` that does not exist; a slice marked verified or accepted while an open defect issue covers one of its requirements.
 
 The Claude Code plugin also installs hooks (`hooks/hooks.json`), active only in projects that have `.agent-dev/` or `.features/`:
 
-- **PreToolUse** denies Write, Edit, MultiEdit and NotebookEdit on `.agent-dev/approvals.jsonl` and `.agent-dev/approval-uses.jsonl`, resolving symlinks, hard links and case variants. It requires a usable developer approval, granted for the manifest's current revision, each time a Bash command runs an interop tool whose manifest sets `developer_approval_required: true` (or a missing or malformed flag), and records the use. It blocks manifest edits that loosen a tool's authority without an `interop-permission` approval. Before every Bash command it snapshots the ledger.
+- **PreToolUse** denies Write, Edit, MultiEdit and NotebookEdit on `.agent-dev/approvals.jsonl` and `.agent-dev/approval-uses.jsonl`, resolving symlinks, hard links and case variants. It requires a usable developer approval, granted for the manifest's current revision, each time a Bash command runs an interop tool whose manifest sets `developer_approval_required: true` (or a missing or malformed flag), and records the use. It blocks manifest edits that loosen a tool's authority without an `interop-permission` approval. When `.agent-dev/issue-tracker.md` sets `Filing: draft-only` for GitHub or GitLab, it blocks `gh` and `glab` commands that write issues or labels, and it blocks hand edits to the `GH-<number>.md` mirror files. Before every Bash command it snapshots the ledger.
 - **PostToolUse / PostToolUseFailure** compare the ledger with that snapshot after every Bash command. Any change other than appended uses is restored and reported to Claude, whatever made it: a redirection, a script, `solo approve` run by the agent, or a git operation.
 - **Stop** runs `solo-check validate` and asks Claude to continue, once, while records are invalid.
 
@@ -110,6 +120,7 @@ solo validate [--root DIR] [--json]                 # every record; exit 1 on er
 solo stale [--root DIR] [--since REV] [--json]      # verified claims whose source entry points changed; unmapped changes (needs git)
 solo metrics [--root DIR] [--json]                  # friction and run metrics as rates with numerators and denominators
 solo hash FILE [--json]                             # the Revision to set in a planned.md or verification.md
+solo sync-issues [--root DIR] [--json]              # mirror solo-labelled GitHub issues into .agent-dev/issues/ (needs gh; read-only on GitHub)
 solo approval-status --kind KIND --target ID [--revision REV] [--id ID] [--root DIR] [--json]
                                                    # the usable approval, or why none is; exit 1 if none
 solo approvals [--kind KIND] [--target ID] [--root DIR] [--json]   # every approval record and its validity
@@ -200,7 +211,8 @@ The layout `solo` reads:
 .agent-dev/friction.csv
 .agent-dev/issue-tracker.md                        # written by /setup
 .agent-dev/domain.md                               # written by /setup
-.agent-dev/issues/I-NNNN-<slug>.md                 # local tracker only
+.agent-dev/issues/I-NNNN-<slug>.md                 # local tracker
+.agent-dev/issues/GH-<number>.md                   # GitHub tracker: read-only mirror written by solo sync-issues
 .agent-dev/issue-drafts/<slug>.md                  # remote tracker with Filing: draft-only
 .agent-dev/harness-mechanisms.yaml
 .agent-dev/architecture-rules.yaml

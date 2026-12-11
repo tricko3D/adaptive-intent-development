@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   SOLO_VERSION, APPROVALS_FILE, APPROVAL_KINDS, FEATURES_DIR, FORMAT_VERSION, aggregateMetrics, cell, currentRevision,
   docRevision, evaluateApproval, loadLedger, MIN_NODE_MAJOR, findProjectRoot, findTable, formatProblem, globToRegExp,
-  isAidProject, newApprovalId, resolveApproval, validateProject,
+  isAidProject, newApprovalId, resolveApproval, syncGitHubIssues, validateProject,
 } from './solo-lib.mjs';
 
 export const EXIT = { OK: 0, FINDINGS: 1, USAGE: 2, CONTEXT: 3 };
@@ -51,6 +51,15 @@ const COMMANDS = {
     options: ['json'], positionals: 1,
     help: () => `Print the Revision to set in a Planned Feature Spec or verification strategy header.\n\n${JSON_HELP}`,
   },
+  'sync-issues': {
+    summary: 'mirror solo-labelled GitHub issues into .agent-dev/issues/ (needs gh)',
+    usage: 'sync-issues [--root DIR] [--json]',
+    options: ['root', 'json'], positionals: 0,
+    help: () => 'Read every issue labelled solo:<type> from the repository in .agent-dev/issue-tracker.md (Tracker: github)\n'
+      + 'and write each one to .agent-dev/issues/GH-<number>.md, so "validate" can check its links offline and agents\n'
+      + 'can read it without the network. Removes mirror files for issues that lost their label. Only reads from\n'
+      + `GitHub. Needs an authenticated gh. Exits 3 when the tracker is not GitHub or gh fails.\n\n${ROOT_HELP}\n${JSON_HELP}`,
+  },
   'approval-status': {
     summary: 'is there a usable approval for a kind and target? exit 1 if not',
     usage: 'approval-status --kind KIND --target ID [--revision REV] [--id ID] [--root DIR] [--json]',
@@ -60,7 +69,7 @@ const COMMANDS = {
       + 'malformed, scope-mismatch or ledger-invalid).\n\n'
       + [
         opt('--kind KIND', `one of ${APPROVAL_KINDS.join(', ')}`, 19),
-        opt('--target ID', 'feature ID, tool name, rule ID or "run-config"', 19),
+        opt('--target ID', 'feature ID, tool name, rule ID, issue ID or "run-config"', 19),
         opt('--revision REV', 'revision the approval must carry (default for pfs and strategy: the spec\'s\n'
           + 'current Revision; for interop-invocation: the manifest\'s current revision)', 19),
         opt('--id ID', 'check this approval ID instead of searching for any usable one', 19),
@@ -83,7 +92,7 @@ const COMMANDS = {
       + 'agents must never run it.\n\n'
       + [
         opt('--kind KIND', `one of ${APPROVAL_KINDS.join(', ')}`, 19),
-        opt('--target ID', 'feature ID, tool name, rule ID or "run-config"', 19),
+        opt('--target ID', 'feature ID, tool name, rule ID, issue ID or "run-config"', 19),
         opt('--by NAME', 'who decided (default: git user.name, then the OS user)', 19),
         opt('--revision REV', "approved revision (default for pfs and strategy: the spec's current Revision;\n"
           + "for interop-invocation: the manifest's current revision)", 19),
@@ -290,9 +299,21 @@ function cmdApprove(opts) {
   print(opts, record, `recorded ${record.id} (${kind} ${target}${revision ? ` @ ${revision}` : ''}) by ${by}${hint}`);
 }
 
+function cmdSyncIssues(opts) {
+  const root = projectRoot(opts);
+  let res;
+  try { res = syncGitHubIssues(root); } catch (e) { die(e.message, EXIT.CONTEXT); }
+  const lines = [
+    `synced ${res.repository}: ${res.written.length} written, ${res.unchanged.length} unchanged, ${res.removed.length} removed`,
+    ...res.removed.map((n) => `  removed GH-${n}.md (no solo:<type> label, or deleted)`),
+    ...res.truncated.map((l) => `  warning: ${l} hit the list limit, so some issues were not mirrored`),
+  ];
+  print(opts, res, lines.join('\n'));
+}
+
 function requireKindAndTarget(opts) {
   if (!APPROVAL_KINDS.includes(opts.kind)) die(`--kind must be one of ${APPROVAL_KINDS.join(', ')}`);
-  if (!opts.target) die('--target is required (feature ID, tool name, rule ID or "run-config")');
+  if (!opts.target) die('--target is required (feature ID, tool name, rule ID, issue ID or "run-config")');
 }
 
 const describeRejections = (res) => res.candidates
@@ -342,7 +363,7 @@ function cmdApprovals(opts) {
 
 const handlers = {
   validate: cmdValidate, stale: cmdStale, metrics: cmdMetrics, hash: cmdHash,
-  'approval-status': cmdApprovalStatus, approvals: cmdApprovals, approve: cmdApprove,
+  'sync-issues': cmdSyncIssues, 'approval-status': cmdApprovalStatus, approvals: cmdApprovals, approve: cmdApprove,
 };
 
 /** Run the CLI with `argv` (arguments after the script) and return the exit code. */

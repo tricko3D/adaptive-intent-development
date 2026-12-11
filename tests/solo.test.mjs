@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SOLO_VERSION, docRevision, fileRevision, parseYaml, validateProject } from '../runtime/solo-lib.mjs';
+import { SOLO_VERSION, docRevision, fileRevision, parseYaml, syncGitHubIssues, validateProject } from '../runtime/solo-lib.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECK = join(repo, 'runtime', 'solo-check.mjs');
@@ -227,7 +227,7 @@ describe('solo-check validate', () => {
   });
 });
 
-const ISSUE = (id, { status = 'open', type = 'defect', feature = 'F-001', requirements = 'F-001.R1', blockedBy = 'none', resolution = '' } = {}) => `# ${id}: Export drops the header row
+const ISSUE = (id, { status = 'open', type = 'defect', feature = 'F-001', requirements = 'F-001.R1', blockedBy = 'none', resolution = '', approval = 'none' } = {}) => `# ${id}: Export drops the header row
 
 Status: ${status}
 Type: ${type}
@@ -235,6 +235,7 @@ Feature: ${feature}
 Requirements: ${requirements}
 Blocked by: ${blockedBy}
 Source: e2e-review R-20261210-1
+Approval: ${approval}
 
 ## Description
 The exported CSV has no header row.
@@ -247,6 +248,12 @@ The exported CSV has no header row.
 ## Resolution
 ${resolution}
 `;
+
+const grantDecision = (root, target) => {
+  const r = solo(root, 'approve', '--kind', 'decision', '--target', target, '--by', 'developer', '--json');
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout).id;
+};
 
 function localTracker() {
   const root = baseline();
@@ -262,10 +269,11 @@ describe('issue tracker and domain context', () => {
 
   test('the local tracker template and well-formed issues validate', () => {
     const root = localTracker();
+    const decided = grantDecision(root, 'I-0003');
     write(root, {
       '.agent-dev/issues/I-0001-export-header.md': ISSUE('I-0001'),
       '.agent-dev/issues/I-0002-export-encoding.md': ISSUE('I-0002', { status: 'blocked', blockedBy: 'I-0001' }),
-      '.agent-dev/issues/I-0003-pick-delimiter.md': ISSUE('I-0003', { status: 'resolved', type: 'decision', requirements: 'none', resolution: 'Comma, decided by the developer in abc123.' }),
+      '.agent-dev/issues/I-0003-pick-delimiter.md': ISSUE('I-0003', { status: 'resolved', type: 'decision', requirements: 'none', resolution: 'Comma, decided by the developer in abc123.', approval: decided }),
       '.agent-dev/issues/I-0004-harness-retry.md': ISSUE('I-0004', { type: 'harness', feature: 'none', requirements: 'none' }),
     });
     assert.deepEqual(messages(root), []);
@@ -351,6 +359,183 @@ describe('issue tracker and domain context', () => {
     const ws = warnings(root).join('\n');
     assert.match(ws, /local issue files exist but the tracker is github/);
     assert.match(ws, /I-0002: every blocker is closed/);
+  });
+
+  test('closing as wontfix, or settling a decision, cites a developer decision approval for that issue', () => {
+    const root = localTracker();
+    write(root, {
+      '.agent-dev/issues/I-0001-a.md': ISSUE('I-0001', { status: 'wontfix', resolution: 'Not worth it.' }),
+      '.agent-dev/issues/I-0002-b.md': ISSUE('I-0002', { status: 'resolved', type: 'decision', requirements: 'none', resolution: 'Comma.' }),
+      '.agent-dev/issues/I-0003-c.md': ISSUE('I-0003', { status: 'resolved', resolution: 'Fixed in abc123.' }),
+    });
+    let errs = messages(root).join('\n');
+    assert.match(errs, /I-0001: a wontfix issue is a developer decision and must cite exactly one approval record \(kind decision, target I-0001\)/);
+    assert.match(errs, /I-0002: a resolved decision issue is a developer decision and must cite/);
+    assert.doesNotMatch(errs, /I-0003/);
+
+    const forOther = grantDecision(root, 'I-0002');
+    write(root, { '.agent-dev/issues/I-0001-a.md': ISSUE('I-0001', { status: 'wontfix', resolution: 'Not worth it.', approval: forOther }) });
+    assert.match(messages(root).join('\n'), /I-0001: .* cites A-\S+, which is not a usable approval for kind decision, target I-0001/);
+
+    write(root, {
+      '.agent-dev/issues/I-0001-a.md': ISSUE('I-0001', { status: 'wontfix', resolution: 'Not worth it.', approval: grantDecision(root, 'I-0001') }),
+      '.agent-dev/issues/I-0002-b.md': ISSUE('I-0002', { status: 'resolved', type: 'decision', requirements: 'none', resolution: 'Comma.', approval: forOther }),
+    });
+    assert.deepEqual(messages(root), []);
+  });
+
+  test('specs, plans and replay sessions cite issues that exist', () => {
+    const root = localTracker();
+    write(root, { '.agent-dev/issues/I-0001-export-header.md': ISSUE('I-0001') });
+    const planned = join(root, '.features/F-001/planned.md');
+    writeFileSync(planned, PLANNED('draft', 'Issues: I-0001, I-0404\n'));
+    const vfs = join(root, '.features/F-001/verified.md');
+    writeFileSync(vfs, VERIFIED('| F-001.R1 | File > Export | no header | failed | abc123 | .agent-dev/evidence/r1/trace.txt | I-0405 |')
+      .replace('| Evidence reference |\n|---|---|---|---|---|---|', '| Evidence reference | Issue |\n|---|---|---|---|---|---|---|'));
+    write(root, {
+      '.agent-dev/evidence/r1/trace.txt': 'trace',
+      '.agent-dev/runs/R1/plan.yaml': 'run_id: R1\nmode: full\nstatus: running\nslices:\n  - id: s1\n    status: planned\n    issue_refs: [I-0406, "#12"]\n',
+      '.agent-dev/evidence/R1/s1.replay.yaml': 'status: failed\nissue_refs: [I-0407]\n',
+    });
+    const errs = messages(root).join('\n');
+    for (const re of [/planned.md: Issues cites I-0404, which has no file/, /F-001.R1: Issue cites I-0405, which has no file/,
+      /slice s1: issue_refs cites I-0406, which has no file/, /slice s1: issue_refs cites "#12", which is not a local issue ID/,
+      /s1.replay.yaml: issue_refs cites I-0407, which has no file/]) {
+      assert.match(errs, re);
+    }
+    assert.doesNotMatch(errs, /I-0001/);
+
+    writeFileSync(vfs, readFileSync(vfs, 'utf8').replace('| I-0405 |', '| - |'));
+    assert.match(warnings(root).join('\n'), /F-001.R1: a failed claim cites no issue/);
+  });
+
+  test('a slice cannot be verified while an open defect covers one of its requirements', () => {
+    const root = localTracker();
+    const plan = (status) => `run_id: R1\nmode: full\nstatus: running\nslices:\n  - id: s1\n    status: ${status}\n    requirement_refs: [F-001.R1]\n    evidence_refs: [.agent-dev/evidence/r1/trace.txt]\n`;
+    write(root, {
+      '.agent-dev/evidence/r1/trace.txt': 'trace',
+      '.agent-dev/issues/I-0001-export-header.md': ISSUE('I-0001'),
+      '.agent-dev/issues/I-0002-follow-up.md': ISSUE('I-0002', { type: 'follow-up' }),
+      '.agent-dev/runs/R1/plan.yaml': plan('verified'),
+    });
+    assert.match(messages(root).join('\n'), /slice s1: cannot be verified while defect I-0001 is open on F-001.R1/);
+    assert.doesNotMatch(messages(root).join('\n'), /I-0002/);
+
+    write(root, { '.agent-dev/runs/R1/plan.yaml': plan('in-progress') });
+    assert.deepEqual(messages(root), []);
+
+    write(root, {
+      '.agent-dev/runs/R1/plan.yaml': plan('accepted'),
+      '.agent-dev/issues/I-0001-export-header.md': ISSUE('I-0001', { status: 'resolved', resolution: 'Header restored in abc123.' }),
+    });
+    assert.deepEqual(messages(root), []);
+  });
+});
+
+const GITHUB_TRACKER = '# Issue tracker: GitHub\n\nTracker: github\nRepository: acme/shop\nFiling: autonomous\n';
+const ghIssue = (overrides) => ({
+  number: 7, title: 'Export drops the header row', state: 'OPEN', stateReason: '', labels: [{ name: 'solo:defect' }, { name: 'priority' }],
+  assignees: [], comments: [], url: 'https://github.com/acme/shop/issues/7', blockedBy: { nodes: [], totalCount: 0 }, parent: null,
+  updatedAt: '2026-12-10T10:00:00Z',
+  body: 'Feature: F-001\nRequirements: F-001.R1\nSource: e2e-review R1\n\n## Description\nNo header row.\n\n## Comments\n<placeholder>\n',
+  ...overrides,
+});
+const ghOnly = (byLabel) => ({ runGh: fakeGh(byLabel).runGh });
+const fakeGh = (byLabel) => {
+  const calls = [];
+  const runGh = (args) => {
+    calls.push(args);
+    return JSON.stringify(byLabel[args[args.indexOf('--label') + 1]] ?? []);
+  };
+  return { calls, runGh };
+};
+
+describe('GitHub issues mirrored locally', () => {
+  const githubProject = () => { const root = baseline(); write(root, { '.agent-dev/issue-tracker.md': GITHUB_TRACKER }); return root; };
+  const mirror = (root, n) => readFileSync(join(root, `.agent-dev/issues/GH-${n}.md`), 'utf8');
+
+  test('sync writes each solo-labelled issue as a mirror file, read only from the configured repository', () => {
+    const root = githubProject();
+    const { calls, runGh } = fakeGh({ 'solo:defect': [ghIssue({ assignees: [{ login: 'dev' }], parent: { number: 3, state: 'OPEN' } })] });
+    const res = syncGitHubIssues(root, { runGh });
+    assert.deepEqual(res.written, [7]);
+    assert.deepEqual(calls.map((a) => [a[0], a[1], a[a.indexOf('--repo') + 1], a[a.indexOf('--label') + 1]]),
+      ['defect', 'gap', 'decision', 'follow-up', 'harness'].map((t) => ['issue', 'list', 'acme/shop', `solo:${t}`]));
+    assert.equal(mirror(root, 7), `# #7: Export drops the header row
+
+Status: in-progress
+Type: defect
+Feature: F-001
+Requirements: F-001.R1
+Blocked by: none
+Source: e2e-review R1
+Approval: none
+Parent: #3
+GitHub: https://github.com/acme/shop/issues/7
+Updated: 2026-12-10T10:00:00Z
+Mirror: written by "solo sync-issues"; change the issue on GitHub, then sync again
+
+## Description
+No header row.
+
+## Comments
+
+## Resolution
+`);
+    assert.deepEqual(messages(root), []);
+    assert.deepEqual(syncGitHubIssues(root, { runGh }).unchanged, [7]);
+  });
+
+  test('status comes from GitHub state, blockers and assignees; the last comment resolves a closed issue', () => {
+    const root = githubProject();
+    const comment = (body) => ({ createdAt: '2026-12-11T09:00:00Z', author: { login: 'dev' }, body });
+    syncGitHubIssues(root, ghOnly({
+      'solo:defect': [
+        ghIssue({ number: 1, blockedBy: { nodes: [{ number: 2, state: 'OPEN' }], totalCount: 1 } }),
+        ghIssue({ number: 2 }),
+        ghIssue({ number: 3, state: 'CLOSED', stateReason: 'COMPLETED', comments: [comment('Looking.'), comment('Fixed in abc123.')] }),
+        ghIssue({ number: 4, state: 'CLOSED', stateReason: 'NOT_PLANNED', comments: [comment('Out of scope.')] }),
+      ],
+    }));
+    const header = (n, field) => mirror(root, n).match(new RegExp(`^${field}: (.*)$`, 'm'))[1];
+    assert.deepEqual([1, 2, 3, 4].map((n) => header(n, 'Status')), ['blocked', 'open', 'resolved', 'wontfix']);
+    assert.equal(header(1, 'Blocked by'), '#2');
+    assert.match(mirror(root, 3), /## Resolution\nFixed in abc123\.\n$/);
+    assert.match(mirror(root, 3), /### 2026-12-11T09:00:00Z dev\nLooking\./);
+    assert.match(messages(root).join('\n'), /#4: a wontfix issue is a developer decision and must cite exactly one approval record \(kind decision, target #4\)/);
+  });
+
+  test('mirrored issues are checked against the feature map; unknown references are reported', () => {
+    const root = githubProject();
+    syncGitHubIssues(root, ghOnly({
+      'solo:gap': [ghIssue({ number: 5, labels: [{ name: 'solo:gap' }], body: 'Feature: F-404\nRequirements: none\nBlocked by: #99\n' })],
+      'solo:defect': [ghIssue({ number: 6, body: 'Feature: F-001\nRequirements: F-001.R9\n' })],
+    }));
+    write(root, { '.agent-dev/runs/R1/plan.yaml': 'run_id: R1\nmode: full\nstatus: running\nslices:\n  - id: s1\n    status: planned\n    issue_refs: ["#5", "#77", I-0001, x]\n' });
+    const errs = messages(root).join('\n');
+    assert.match(errs, /#5: Feature F-404 is not in .features\/index.md/);
+    assert.match(errs, /#6: F-001.R9 is not a requirement in F-001\/planned.md/);
+    assert.match(errs, /issue_refs cites I-0001, which has no file/);
+    assert.match(errs, /issue_refs cites "x", which is not a github issue reference/);
+    const ws = validateProject(root).warnings.map((w) => w.message).join('\n');
+    assert.match(ws, /#5: blocker #99 is not in the mirror/);
+    assert.match(ws, /issue_refs cites #77, which is not in the local mirror/);
+    assert.doesNotMatch(ws, /cites #5/);
+  });
+
+  test('sync removes mirrors of issues that lost their label and refuses a non-GitHub tracker', () => {
+    const root = githubProject();
+    syncGitHubIssues(root, ghOnly({ 'solo:defect': [ghIssue({ number: 1 }), ghIssue({ number: 2 })] }));
+    write(root, { '.agent-dev/issues/I-0001-local.md': ISSUE('I-0001') });
+    const res = syncGitHubIssues(root, ghOnly({ 'solo:defect': [ghIssue({ number: 2 })] }));
+    assert.deepEqual(res.removed, [1]);
+    assert.deepEqual(readdirSync(join(root, '.agent-dev/issues')).sort(), ['GH-2.md', 'I-0001-local.md']);
+
+    write(root, { '.agent-dev/issue-tracker.md': readFileSync(join(repo, 'templates/issue-tracker-local.md'), 'utf8') });
+    assert.throws(() => syncGitHubIssues(root, ghOnly({})), /must say "Tracker: github"/);
+    const r = cli(root, 'sync-issues');
+    assert.equal(r.status, 3);
+    assert.match(r.stderr, /must say "Tracker: github"/);
   });
 });
 
@@ -800,6 +985,43 @@ describe('Claude Code hook', () => {
 
     assert.equal(cli(root, 'approve', '--kind', 'interop-permission', '--target', 'new-tool', '--by', 'tester').status, 0);
     assert.equal(hook(root, 'pre-tool-use', fresh).status, 0);
+  });
+
+  test('draft-only filing blocks writes to the remote tracker but not reads', () => {
+    const root = baseline();
+    const run = (command, id) => hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: id, tool_input: { command } });
+    write(root, { '.agent-dev/issue-tracker.md': GITHUB_TRACKER.replace('Filing: autonomous', 'Filing: draft-only') });
+    const writes = [
+      'gh issue create --repo acme/shop --title x --label solo:defect --body-file -',
+      'cd app && gh issue comment 7 --repo acme/shop --body done',
+      'gh issue close 7 --repo acme/shop --reason "not planned"',
+      'gh issue edit 7 --repo acme/shop --add-blocked-by 3',
+      'gh label create solo:gap --repo acme/shop',
+      'gh api repos/acme/shop/issues/7/comments -f body=hi',
+      'gh api --method PATCH repos/acme/shop/issues/7',
+      'glab issue note 7 --message hi',
+    ];
+    for (const [k, c] of writes.entries()) {
+      const r = run(c, `w${k}`);
+      assert.equal(r.status, 2, c);
+      assert.match(r.stderr, /Filing: draft-only/);
+    }
+    const reads = ['gh issue list --repo acme/shop --label solo:defect --json number', 'gh issue view 7 --repo acme/shop',
+      'gh api repos/acme/shop/issues/7', 'solo sync-issues', 'git log --grep "gh issue"'];
+    for (const [k, c] of reads.entries()) assert.equal(run(c, `r${k}`).status, 0, c);
+
+    write(root, { '.agent-dev/issue-tracker.md': GITHUB_TRACKER });
+    assert.equal(run(writes[0], 'auto').status, 0);
+  });
+
+  test('mirror files of GitHub issues cannot be edited by hand', () => {
+    const root = baseline();
+    write(root, { '.agent-dev/issue-tracker.md': GITHUB_TRACKER, '.agent-dev/issues/GH-7.md': '# #7: x\n' });
+    const r = hook(root, 'pre-tool-use', { tool_name: 'Edit', tool_input: { file_path: join(root, '.agent-dev/issues/GH-7.md'), old_string: 'x', new_string: 'y' } });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /mirrors a GitHub issue.*solo sync-issues/);
+    const local = hook(root, 'pre-tool-use', { tool_name: 'Write', tool_input: { file_path: join(root, '.agent-dev/issues/I-0001-x.md'), content: '' } });
+    assert.equal(local.status, 0);
   });
 
   test('stop is blocked while records are invalid, once', () => {

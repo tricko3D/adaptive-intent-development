@@ -37,7 +37,7 @@ const skills = {
 
 // Backticked hyphenated words in SKILL.md that are not skill names.
 const notSkills = new Set(['solo-check', 'approval-status', 'long-running', 'timed-out', 'in-progress', 'disable-model-invocation', 'interop-invocation',
-  'interop-permission', 'run-config', 'architecture-rules', 'measured-value', 'review-candidate', 'retired-mechanism', 'draft-only', 'follow-up']);
+  'interop-permission', 'run-config', 'architecture-rules', 'measured-value', 'review-candidate', 'retired-mechanism', 'draft-only', 'follow-up', 'sync-issues']);
 
 const sources = { assets: 'templates', scripts: 'runtime', references: 'playbook' };
 const errors = [];

@@ -13,7 +13,7 @@ Issues for this project live as one markdown file each in `.agent-dev/issues/`, 
 - **Claim:** set `Status: in-progress` and append a comment naming the run, before any other work on it.
 - **Block:** list the blocking issue IDs on `Blocked by` and set `Status: blocked`. Give an external blocker its own issue, usually of type `decision`. An issue is startable once every issue it lists is `resolved` or `wontfix`.
 - **Comment:** append a dated entry under `## Comments`. Never rewrite earlier entries.
-- **Close:** write `## Resolution` with what changed, the revision and the evidence, or why it will not be done and who decided. Then set `Status: resolved` or `Status: wontfix`.
+- **Close:** write `## Resolution` with what changed, the revision and the evidence, or why it will not be done. Then set `Status: resolved` or `Status: wontfix`. Closing as wontfix, or resolving a `decision`, is the developer's call: they record it with `solo-check approve --kind decision --target I-NNNN`, you find it with `solo-check approval-status --kind decision --target I-NNNN` and set `Approval:` to its ID.
 
 During a build, only the coordinator writes issue files. Workers report findings to it.
 

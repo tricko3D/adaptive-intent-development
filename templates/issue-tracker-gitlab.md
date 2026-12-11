@@ -4,7 +4,7 @@ Tracker: gitlab
 Repository: <group/name, confirmed with glab repo view>
 Filing: draft-only | autonomous
 
-Issues for this project live in GitLab Issues. Use the `glab` CLI, always with `--repo` set to the repository above.
+Issues for this project live in GitLab Issues. Use the `glab` CLI, always with `--repo` set to the repository above. GitLab issues are not mirrored locally (only GitHub is, by `solo sync-issues`), so `solo-check validate` checks only the format of `#<n>` references to them, not their links.
 
 `Filing` is the developer's standing authority to write to the tracker. With `autonomous`, agents create, comment on, label and close issues as the conventions below describe. With `draft-only`, agents write each issue as a draft in `.agent-dev/issue-drafts/<slug>.md`, shaped like the `issue.md` template without the ID, list the drafts in their report, and never run a command that writes to GitLab. The developer files drafts and deletes them once filed.
 
@@ -18,7 +18,7 @@ Issues for this project live in GitLab Issues. Use the `glab` CLI, always with `
 - **Claim:** `glab issue update <n> --repo <repo> --assignee +<username>` before any other work on it.
 - **Block:** post `/blocked_by #<blocker>` as a note. Native blocking links need GitLab Premium; otherwise put `Blocked by: #<n>` in the description. An issue is startable once every blocker is closed.
 - **Comment:** `glab issue note <n> --repo <repo> --message "..."`.
-- **Close:** post the resolution (what changed, revision, evidence, or who decided against it) with `glab issue note`, then `glab issue close <n> --repo <repo>`. `glab issue close` takes no comment.
+- **Close:** post the resolution (what changed, revision, evidence) with `glab issue note`, then `glab issue close <n> --repo <repo>`. `glab issue close` takes no comment. Closing without a fix, or closing a `decision`, is the developer's call: they record it with `solo-check approve --kind decision --target "#<n>"`, and the resolution note cites that approval ID.
 
 During a build, only the coordinator writes to the tracker. Workers report findings to it.
 

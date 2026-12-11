@@ -3,6 +3,7 @@
 Status: draft | approved | superseded
 Revision: <output of `solo-check hash` on this file; any later edit changes it and needs a new approval>
 Approval: <approval record ID from `solo-check approve --kind pfs`, or pending>
+Issues: <open tracker issues this feature resolves, for example I-0007 or #123, or none>
 
 ## Intent
 <Problem, desired outcome, relevant existing behaviour>
