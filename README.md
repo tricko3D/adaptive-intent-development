@@ -45,11 +45,14 @@ The CLI runs the same `runtime/solo-check.mjs` that the plugin and the skills ru
 
 ## Lifecycle
 
-`/setup` (once per project) → intent → `/product-analyst` → `/qa-lead` → `/tech-lead [slice <id-or-description>]` → `/accept`.
+```
+/solo:setup      # once per project
+/solo:ceo        # optional: after setup, just talk
+```
 
-For many features at once: `/product-manager` → `/product-analyst` and `/qa-lead` in batches → `/cto` → `/accept`.
+Then talk to SoloFactory as a product owner: hand it your vision (or a `vision.md`), ask for features, report bugs, change your mind, accept what it built. The CEO routes every message. The Product Manager runs product-wide discovery into an approved refined vision, then a mission and backlog. Product Analysts and QA Leads refine features in parallel. Approving the mission starts building: the CTO dispatches every item as it becomes ready while refinement continues. Your decisions arrive as neutral packets, and your acceptance closes each feature.
 
-Plugin installs prefix each command with `solo:`, for example `/solo:product-analyst`.
+Every role stays available directly, for example `/solo:tech-lead slice <id>` or `/solo:product-analyst F-002`. Plugin installs prefix each command with `solo:`.
 
 ## The organization
 
@@ -57,11 +60,12 @@ SoloFactory runs as a software development team supervised by one human. The hum
 
 | Role | Skill | Started by | Owns |
 |---|---|---|---|
-| CTO | `cto` | You | The operation across features: dispatch, supervision, integration, cross-feature dependencies, your decision queue. |
-| Product Manager | `product-manager` | You | The mission draft and a prioritized, dependency-aware backlog with contracts and ownership for concurrent work. |
-| Product Analyst | `product-analyst` | You (the CTO for drafts) | Feature intent: Planned Feature Specs, acceptance criteria, delegated authority, task profiles, feature issues. |
-| QA Lead | `qa-lead` | You | Verification strategies, proof modes, evidence requirements, environmental prerequisites. |
-| Tech Lead | `tech-lead` | You, or the CTO for a backlog item | Delivering one build scope: plan, delegation, integration and the delivery report. |
+| CEO | `ceo` | Your messages (routed automatically) | Your single entry point: routing intent across the lifecycle, neutral decision packets, sealed predictions of your decisions, delegated decisions, accountability for the whole organization. |
+| CTO | `cto` | The CEO, or you | The operation across features: dispatch, supervision, integration, cross-feature dependencies. |
+| Product Manager | `product-manager` | The CEO, or you | Product-wide discovery, the refined vision, the mission and a prioritized, dependency-aware backlog with contracts and ownership for concurrent work. |
+| Product Analyst | `product-analyst` | The Product Manager, the CTO for drafts, or you | Feature intent: Planned Feature Specs, acceptance criteria, delegated authority, task profiles, feature issues. |
+| QA Lead | `qa-lead` | The Product Manager, or you | Verification strategies, proof modes, evidence requirements, environmental prerequisites. |
+| Tech Lead | `tech-lead` | The CTO for a backlog item, or you | Delivering one build scope: plan, delegation, integration and the delivery report. |
 | Developer | `developer` | A Tech Lead | Implementing, testing and repairing assigned slices, and fixing harness friction. |
 | Reviewer | `reviewer` | A Tech Lead, the CTO, or you | Independent challenge of correctness, architecture, maintainability, security and intent. |
 | QA Engineer | `qa-engineer` | A Tech Lead, the CTO, or you | Exploratory runtime verification, replayable evidence and the Verified Feature Spec. |
@@ -72,40 +76,41 @@ Capabilities are practices that roles use, not positions:
 | Capability | Started by | Responsibility |
 |---|---|---|
 | `setup` | You | Configure the issue tracker, filing authority and domain docs, and offer issues for features that already exist. |
-| `accept` | You | Your acceptance session, run in the Tech Lead role: objective work first, then only your decisions, then what the acceptance covers. |
+| `accept` | The CEO, or you | Your acceptance session, in your main session: objective work first, then only your decisions, then what the acceptance covers. |
 | `tdd` | Developers, or you | Test-first at agreed seams with independent expected values. |
 | `interop-tools` | Developers, or you | Composable application capabilities with enforced approval boundaries. |
 | `maintain-feature-map` | QA Engineers, or you | Observed behaviour and verification drivers. |
 | `audit-harness` | You (Platform Engineer role) | Test assumptions and propose simplification or recalibration. |
 
-Roles are logical responsibilities, not mandatory agents: one agent may hold compatible roles, such as Tech Lead and Developer for simple work, but a Reviewer or independent QA Engineer never judges work it wrote, and the CTO never leads an item. Only the CTO and Tech Leads start agents, at most human → CTO → Tech Lead → Developer, Reviewer or QA Engineer, so delegation cannot recurse. Agents report to whoever started them and escalate up that chain; only what needs your authority reaches you.
-
-"You" means the skill sets `disable-model-invocation`, which not every agent honours. Two record fields keep their historical names: `developer_approval_required` in interop manifests and `developer_acceptance_required` in the run configuration both refer to you, the human.
+Roles are logical responsibilities, not mandatory agents: one agent may hold compatible roles, such as Tech Lead and Developer for simple work, but a Reviewer or independent QA Engineer never judges work it wrote, and the CTO never leads an item. Only managers start agents (the CEO, CTO, Product Manager and Tech Leads), in a fixed tree at most three levels below your session that the plugin's hook enforces, so delegation cannot recurse. Agents report to whoever started them and escalate up that chain; only the CEO speaks to you, and only what needs your authority reaches you. `setup`, `platform-engineer` and `audit-harness` stay user-invoked only. Two record fields keep their historical names: `developer_approval_required` in interop manifests and `developer_acceptance_required` in the run configuration both refer to you, the human.
 
 ## Human involvement
 
-SoloFactory spends the human's attention on intent, authority, judgment and acceptance, and nothing else.
+SoloFactory spends the human's attention on intent, authority, judgment and acceptance, and nothing else. You act as a product owner and user; your requests and changes of direction are product ownership, never counted as friction.
+
+- **Decisions are neutral, and the factory learns your judgment.** In discovery, agents challenge your vision, research alternatives and recommend freely. A formal decision reaches you as a neutral packet: options with evidence, risks, trade-offs and consequences, no recommendation (ask for one and the decision counts as assisted). Before you answer, the CEO's predictor seals a prediction of your answer; the hook records your answer. `solo calibration` measures how well those predictions match you, with honest statistical limits. When the evidence supports it, the CEO may propose that you delegate a narrow category of routine refinement decisions (`.agent-dev/delegation.yaml`, approved with `solo approve --kind delegation --target ceo`). A random share stays a blind audit; one reversal or failed audit, or a drop in trust from defects and corrections, revokes the delegation in full, and the CEO asks you again. Vision, mission, authority, security, budgets, verification, acceptance, deployment and destructive operations are never delegable.
 
 - **Friction is fixed where it starts.** When a driver, tool, fixture, diagnostic or environment step fails, slows a build or would need the human, agents find the cause and fix the project-local harness within their delegated authority, prove the fix by rerunning the step, and commit it where the next agent finds it. They never weaken verification, change approval boundaries or permissions, alter approved intent or edit SoloFactory itself; those go through an amendment or the Platform Engineer (`/platform-engineer`).
 - **Access, not errands.** When a fix needs a permission or capability the agent lacks, it asks for that specific access (the exact setting, command or credential scope, and why) rather than asking the human to run a command, copy output or file a draft. Then it resumes the task.
 - **Objective verification is automated.** The verification strategy gives each check a proof mode (`automated`, `agent` or `human-judgment`) and lists the environmental prerequisites objective checks need, with how each is provided. Only taste and fitness-for-purpose reach the human; missing infrastructure is work for agents or an access request.
 - **Evidence is captured, not transcribed.** `solo record` runs a check and records its output, exit code, timing, environment and git revision.
 - **Acceptance is one resumable operation.** `/accept` uses `solo acceptance` to list the objective work agents still owe, finishes it, then presents only the human's decisions with the one command that records them. An acceptance can also cover `merge` and `ship`, so a single decision authorizes merging exactly the accepted revision and closing the feature issues as shipped. Verification, acceptance, merging and shipment stay distinct.
-- **Involvement is measured.** The friction log records human decisions, avoidable and mechanical interventions with the time they took, environmental limitations, access requests and friction fixed at the source. `solo metrics` reports them together with the approvals in the ledger, and lists recurring limitations nobody has fixed yet.
+- **Involvement is measured.** The friction log records product ownership (intent and decisions) apart from engineering intervention (avoidable and mechanical work, defect reports and corrective code changes, with severity), with the time they took, environmental limitations, access requests and friction fixed at the source. `solo metrics` reports them together with the approvals in the ledger, and lists recurring limitations nobody has fixed yet. `solo provenance` tells your commits from agents' by what the hook saw agents commit, never by co-author trailers.
 
 ## Operations
 
 An operation builds many features at once under the CTO, without the human managing agents.
 
-1. **Mission.** The Product Manager (`/product-manager`) drafts `.agent-dev/mission.md` with you: intent, checkable outcomes, priorities, constraints and an operating envelope (concurrency, base and integration branches, whether agents may merge verified work into the integration branch or draft refinement, dispatch mode, stall threshold, attempt budget, time and cost ceilings). You approve it with `solo approve --kind mission --target mission`; any later edit needs a new approval.
+0. **Discovery.** The Product Manager establishes the whole product first: users, the capability landscape, dependencies, feasibility, contradictions and unknown unknowns, with researchers in parallel. It records the result in `.agent-dev/refined-vision.md` (approved with `solo approve --kind vision --target vision`) and the reasoning in decision records.
+1. **Mission.** The Product Manager drafts `.agent-dev/mission.md` with you: intent, checkable outcomes, priorities, constraints and an operating envelope (concurrency, base and integration branches, whether agents may merge verified work into the integration branch or draft refinement, dispatch mode, stall threshold, attempt budget, time and cost ceilings). You approve it with `solo approve --kind mission --target mission`; any later edit needs a new approval.
 2. **Backlog.** The Product Manager breaks the mission into `.agent-dev/backlog.yaml`: vertical items sized for one Tech Lead, each with typed dependencies. `blocked_by` is a hard dependency, `contracts` an interface dependency on an agreed shared contract (`.agent-dev/contracts/C-<n>.md`, agreed with `solo approve --kind contract`), and integration items `connect` items that depend on each other at runtime, so both sides are built concurrently against the contract and joined afterwards. Each item lists the paths it owns; overlapping items never run together. Status is never stored: `solo backlog` derives it.
-3. **Refinement.** `/product-analyst F-002 F-003` (or `/product-analyst next`), then `/qa-lead` for their strategies, refine a batch at once, just ahead of capacity; one `solo approve --kind pfs --target F-002,F-003` approves it.
-4. **Operation.** `/cto` starts the CTO. Each turn, driven by worker completion notifications and a fallback timer that only catches silence, it reads `solo operation status`, reviews stopped and stalled workers by their commits, run events and check records, integrates verified items into the integration branch, dispatches ready items up to capacity, and presents the human's pending decisions together, with the commands that record them, while unblocked work continues. It challenges, redirects, assists or replaces workers; a replacement keeps the worktree, branch, run and consumed budget.
+3. **Refinement.** The Product Manager starts Product Analysts and QA Leads for batches, just ahead of capacity; one `solo approve --kind pfs --target F-002,F-003` approves a batch.
+4. **Operation.** Approving the mission starts the CTO, which the CEO runs in the background. Each turn, driven by worker completion notifications and a fallback timer that only catches silence, it reads `solo operation status`, reviews stopped and stalled workers by their commits, run events and check records, integrates verified items into the integration branch, dispatches ready items up to capacity, and presents the human's pending decisions together, with the commands that record them, while unblocked work continues. It challenges, redirects, assists or replaces workers; a replacement keeps the worktree, branch, run and consumed budget.
 5. **Acceptance.** `/accept` works on the integration branch. An acceptance covering `merge` lets agents merge that revision into the base branch.
 
 The runtime keeps the bookkeeping deterministic. `solo operation assign` refuses items that are not ready, beyond capacity or attempts, overlapping a running item's ownership, or when the mission is unapproved, paused or capped; it prepares the item's git worktree under `.agent-dev/worktrees/` and prints the worker's brief. `release --outcome completed` and the `SubagentStop` hook refuse "done" when the worktree fails validation, holds uncommitted changes, changes the approval ledger or lacks verified requirements. `integrate` undoes merges that conflict or leave invalid records. Worktrees read approvals from the main project's ledger, never their branch copy. Every change is an event in `.agent-dev/operation/events.jsonl`, so a restarted CTO session resumes from it.
 
-In Claude Code, workers are background subagents. Subagents may start their own subagents up to `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` layers (three by default), so with `dispatch: nested` each Tech Lead starts its own Developers, Reviewers and QA Engineers. With `dispatch: central`, for hosts without nesting, only the CTO starts agents and routes reviews. The CTO's operating contract, supervision rules, worker rules, rationalizations and measurable definition of success are in [`playbook/operation.md`](playbook/operation.md); `solo metrics` reports the operation's completion, replacement and integration-failure rates and human interventions per accepted item.
+In Claude Code, workers are background subagents. A background agent's completion reaches your main session, so the CEO forwards each Tech Lead's completion to the CTO (`solo swarm` holds the agent tree the hook records) and keeps the operation's heartbeat; Tech Leads and the Product Manager run their own children as parallel foreground waves. The tree is CEO → CTO → Tech Lead → Developer, within the default `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` of three. When approved intent changes mid-operation, assignments built on it show as `invalidated` and are cancelled while unaffected work continues; `solo impact` lists what a change touches. With `dispatch: central`, for hosts without nesting, only the CTO starts agents and routes reviews. The CTO's operating contract, supervision rules, worker rules, rationalizations and measurable definition of success are in [`playbook/operation.md`](playbook/operation.md); `solo metrics` reports the operation's completion, replacement and integration-failure rates and human interventions per accepted item.
 
 ## Issues and domain context
 
@@ -173,6 +178,14 @@ solo acceptance --feature IDS [--root DIR] [--json] # what acceptance still need
 solo backlog [--root DIR] [--json]                  # backlog items with derived status, frontier, refinement queue, ownership overlaps
 solo operation status|assign|attach|note|release|integrate|pause|resume [options] [--root DIR] [--json]
                                                    # the CTO's operation bookkeeping (solo operation --help)
+solo lifecycle [--root DIR] [--json]                # what happens next, each action with the manager that owns it (the CEO's routing)
+solo impact (--feature ID | --contract ID) [--root DIR] [--json]   # items, contracts, assignments and verified claims a change touches
+solo decision next-id|open|predict|decide|status|history [ID] [options] [--root DIR] [--json]
+                                                   # neutral decision packets, sealed predictions and delegated decisions
+solo calibration [--root DIR] [--json]              # sealed predictions against your neutral answers: accuracy, Brier, log loss, bounds
+solo delegation [--root DIR] [--json]               # whether the CEO's delegation is in force, trust and revocations
+solo provenance [--since REV] [--root DIR] [--json] # product commits by agents, by you (voluntary or corrective) or unknown
+solo swarm [--agent ID] [--root DIR] [--json]       # the agent tree the hook recorded, and each agent's parent
 solo sync-issues [--root DIR] [--json]              # mirror solo-labelled GitHub issues into .agent-dev/issues/ (needs gh; read-only on GitHub)
 solo claude-settings [--local-servers] [--root DIR] [--json]   # .claude/settings.json merged with the settings SoloFactory needs (read-only)
 solo approval-status --kind KIND --target ID [--revision REV] [--id ID] [--covers OP] [--root DIR] [--json]
@@ -283,6 +296,16 @@ The layout `solo` reads:
 .agent-dev/issues/GH-<number>.md                   # GitHub tracker: read-only mirror written by solo sync-issues
 .agent-dev/issue-drafts/<slug>.md                  # remote tracker with Filing: draft-only
 .agent-dev/harness-mechanisms.yaml
+.agent-dev/refined-vision.md                       # discovery: the approved refined vision; the original stays where you keep it
+.agent-dev/decisions/D-NNNN.md                     # decision records: exploration and the neutral packet (local by default)
+.agent-dev/delegation.yaml                         # your standing delegation to the CEO, once you approve it
+.agent-dev/ceo/packets.jsonl                       # append-only: packets as logged by solo decision open
+.agent-dev/ceo/predictions.jsonl                   # append-only and sealed: the predictor's predictions
+.agent-dev/ceo/outcomes.jsonl                      # written only by the hook: your answers to packets
+.agent-dev/ceo/prediction-stamps.jsonl             # written only by the hook: when each prediction existed
+.agent-dev/ceo/delegated-decisions.jsonl           # written only by the hook: CEO decisions (DD-NNNN) and audit draws
+.agent-dev/ceo/swarm.jsonl                         # written only by the hook: the agent tree
+.agent-dev/ceo/agent-commits.jsonl                 # written only by the hook: commits agents created
 .agent-dev/mission.md                              # operation: the approved mission and operating envelope
 .agent-dev/backlog.yaml                            # operation: items, typed dependencies and ownership
 .agent-dev/contracts/C-<n>.md                      # operation: agreed shared interfaces

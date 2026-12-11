@@ -12,12 +12,12 @@ export const STATE_DIR = '.agent-dev';
 export const APPROVALS_FILE = `${STATE_DIR}/approvals.jsonl`;
 export const APPROVAL_USES_FILE = `${STATE_DIR}/approval-uses.jsonl`;
 
-export const SOLO_VERSION = '0.11.0';
+export const SOLO_VERSION = '0.12.0';
 export const FORMAT_VERSION = 1;
 export const MIN_NODE_MAJOR = 26;
 export const FORMAT_FILE = `${STATE_DIR}/solo.json`;
 
-export const APPROVAL_KINDS = ['pfs', 'strategy', 'run-config', 'interop-invocation', 'interop-permission', 'exception', 'decision', 'acceptance', 'mission', 'contract'];
+export const APPROVAL_KINDS = ['pfs', 'strategy', 'run-config', 'interop-invocation', 'interop-permission', 'exception', 'decision', 'acceptance', 'mission', 'contract', 'vision', 'delegation', 'reversal'];
 export const ACCEPTANCE_COVERS = ['merge', 'ship'];
 export const VFS_ROW_STATUS = ['unverified', 'verified', 'failed', 'unreachable', 'stale'];
 export const VFS_STATUS = ['unverified', 'partial', 'verified', 'failed', 'stale'];
@@ -42,11 +42,16 @@ export const TRACKER_TEMPLATE_VERSION = 4;
 export const CLAUDE_SETTINGS_FILE = '.claude/settings.json';
 export const SYNC_ISSUES_COMMAND = 'solo sync-issues';
 export const FRICTION_COLUMNS = ['timestamp', 'event_id', 'run_id', 'feature_id', 'slice_id', 'agent_role', 'stage', 'event_type', 'defect_id',
-  'attempt', 'reason', 'evidence_ref', 'human_seconds', 'limitation_id'];
+  'attempt', 'reason', 'evidence_ref', 'human_seconds', 'limitation_id', 'severity'];
 export const FRICTION_HEADER = FRICTION_COLUMNS.join(',');
 export const LEGACY_FRICTION_HEADER = FRICTION_COLUMNS.slice(0, 12).join(',');
-export const HUMAN_EVENT_TYPES = ['human-decision', 'human-avoidable', 'human-mechanical'];
+export const PRE_SEVERITY_FRICTION_HEADER = FRICTION_COLUMNS.slice(0, 14).join(',');
+export const OWNERSHIP_EVENT_TYPES = ['human-intent', 'human-decision'];
+export const INTERVENTION_EVENT_TYPES = ['human-avoidable', 'human-mechanical', 'human-defect-report', 'human-correction'];
+export const HUMAN_EVENT_TYPES = [...OWNERSHIP_EVENT_TYPES, ...INTERVENTION_EVENT_TYPES, 'human-experiment'];
 export const AVOIDABLE_HUMAN_EVENT_TYPES = ['human-avoidable', 'human-mechanical'];
+export const SEVERITIES = ['minor', 'major', 'critical'];
+export const SEVERITY_EVENT_TYPES = ['human-defect-report', 'human-correction'];
 export const LIMITATION_EVENT = 'environment-limitation';
 export const CAPABILITY_REQUEST_EVENT = 'capability-request';
 export const FRICTION_RESOLVED_EVENT = 'friction-resolved';
@@ -57,6 +62,21 @@ export const CHECK_RECORD_SUFFIX = '.check.json';
 export const RECORD_PATHS_OUTSIDE_PRODUCT = [STATE_DIR, FEATURES_DIR];
 export const MISSION_FILE = `${STATE_DIR}/mission.md`;
 export const MISSION_TARGET = 'mission';
+export const REFINED_VISION_FILE = `${STATE_DIR}/refined-vision.md`;
+export const VISION_TARGET = 'vision';
+export const DELEGATION_FILE = `${STATE_DIR}/delegation.yaml`;
+export const DELEGATION_TARGET = 'ceo';
+export const DECISIONS_DIR = `${STATE_DIR}/decisions`;
+export const CEO_DIR = `${STATE_DIR}/ceo`;
+export const PREDICTIONS_FILE = `${CEO_DIR}/predictions.jsonl`;
+export const PACKETS_FILE = `${CEO_DIR}/packets.jsonl`;
+export const OUTCOMES_FILE = `${CEO_DIR}/outcomes.jsonl`;
+export const PREDICTION_STAMPS_FILE = `${CEO_DIR}/prediction-stamps.jsonl`;
+export const DELEGATED_DECISIONS_FILE = `${CEO_DIR}/delegated-decisions.jsonl`;
+export const SWARM_FILE = `${CEO_DIR}/swarm.jsonl`;
+export const AGENT_COMMITS_FILE = `${CEO_DIR}/agent-commits.jsonl`;
+export const HOOK_WRITTEN_FILES = [OUTCOMES_FILE, PREDICTION_STAMPS_FILE, DELEGATED_DECISIONS_FILE, SWARM_FILE, AGENT_COMMITS_FILE];
+export const APPEND_ONLY_FILES = [PREDICTIONS_FILE, PACKETS_FILE];
 export const BACKLOG_FILE = `${STATE_DIR}/backlog.yaml`;
 export const CONTRACTS_DIR = `${STATE_DIR}/contracts`;
 export const OPERATION_LOG = `${STATE_DIR}/operation/events.jsonl`;
@@ -412,7 +432,7 @@ const nonEmptyString = (v) => typeof v === 'string' && v.trim() !== '';
 // Approvals
 
 export const LEDGER_FILES = [APPROVALS_FILE, APPROVAL_USES_FILE];
-export const REVISION_BOUND_KINDS = ['pfs', 'strategy', 'mission', 'contract'];
+export const REVISION_BOUND_KINDS = ['pfs', 'strategy', 'mission', 'contract', 'vision', 'delegation'];
 const APPROVAL_ID_RE = /A-[0-9A-Za-z]+-[0-9a-f]{4}/g;
 const INTEROP_DIR = `${STATE_DIR}/interop`;
 
@@ -446,6 +466,9 @@ export function approvalRecordProblems(a) {
   if (a.uses != null && !(Number.isInteger(a.uses) && a.uses >= 1)) problems.push('uses must be null or an integer >= 1');
   if (a.revision != null && !nonEmptyString(a.revision)) problems.push('revision must be null or a non-empty string');
   if (REVISION_BOUND_KINDS.includes(a.kind) && !nonEmptyString(a.revision)) problems.push(`${a.kind} approval needs the approved revision`);
+  if (a.kind === 'vision' && a.target !== VISION_TARGET) problems.push(`vision approvals target "${VISION_TARGET}"`);
+  if (a.kind === 'delegation' && a.target !== DELEGATION_TARGET) problems.push(`delegation approvals target "${DELEGATION_TARGET}"`);
+  if (a.kind === 'reversal' && !/^DD-/.test(String(a.target))) problems.push('reversal approvals target a delegated decision (DD-...)');
   if (a.covers != null) {
     if (a.kind !== 'acceptance') problems.push('covers applies only to acceptance approvals');
     else if (!Array.isArray(a.covers) || a.covers.some((c) => !ACCEPTANCE_COVERS.includes(c))) problems.push(`covers must be null or a list of ${ACCEPTANCE_COVERS.join(', ')}`);
@@ -485,9 +508,13 @@ export function currentRevision(root, kind, target) {
     const text = read(`${INTEROP_DIR}/${target}.yaml`) ?? read(`${INTEROP_DIR}/${target}.yml`);
     return text === null ? null : fileRevision(text);
   }
-  if (kind === 'mission' || kind === 'contract') {
-    const text = read(kind === 'mission' ? MISSION_FILE : `${CONTRACTS_DIR}/${target}.md`);
+  if (kind === 'mission' || kind === 'contract' || kind === 'vision') {
+    const text = read(kind === 'mission' ? MISSION_FILE : kind === 'vision' ? REFINED_VISION_FILE : `${CONTRACTS_DIR}/${target}.md`);
     return text === null ? null : docRevision(text);
+  }
+  if (kind === 'delegation') {
+    const text = read(DELEGATION_FILE);
+    return text === null ? null : fileRevision(text);
   }
   return undefined;
 }
@@ -990,7 +1017,8 @@ export function validateProject(root) {
     try {
       const log = readFrictionLog(read(friction));
       if (!log.columns) err(friction, 1, `header must be: ${FRICTION_HEADER}`);
-      else if (log.legacy) warn(friction, 1, `add the human_seconds and limitation_id columns (header: ${FRICTION_HEADER}) so human friction can be measured`);
+      else if (log.legacy) warn(friction, 1, `add the human_seconds, limitation_id and severity columns (header: ${FRICTION_HEADER}) so human friction can be measured`);
+      else if (!log.columns.includes('severity')) warn(friction, 1, `add the severity column (header: ${FRICTION_HEADER}) so defect reports and corrections can be weighted`);
       const width = (log.columns ?? FRICTION_COLUMNS).length; const ids = new Set();
       for (const { line, cells, fields: f } of log.rows) {
         if (cells.length !== width) { err(friction, line, `expected ${width} columns, found ${cells.length} (quote fields that contain commas)`); continue; }
@@ -1003,6 +1031,9 @@ export function validateProject(root) {
         if (f.human_seconds !== '' && !nonNegativeNumber(f.human_seconds)) err(friction, line, 'human_seconds must be empty (unknown) or a non-negative number');
         if (f.event_type === LIMITATION_EVENT && !f.limitation_id) err(friction, line, `${LIMITATION_EVENT} needs a limitation_id, so recurrences can be counted`);
         if (f.event_type === FRICTION_RESOLVED_EVENT && !f.evidence_ref) err(friction, line, `${FRICTION_RESOLVED_EVENT} needs the evidence_ref that shows the improvement works`);
+        if (!log.columns.includes('severity')) continue;
+        if (f.severity !== '' && !SEVERITIES.includes(f.severity)) err(friction, line, `severity must be empty or one of ${SEVERITIES.join(', ')}`);
+        if (SEVERITY_EVENT_TYPES.includes(f.event_type) && !f.severity) err(friction, line, `${f.event_type} needs a severity (${SEVERITIES.join(', ')}), so its effect on trust can be weighed`);
       }
     } catch (e) { err(friction, null, e.message); }
   }
@@ -1057,7 +1088,26 @@ export function validateProject(root) {
   return { errors, warnings };
 }
 
+function validateRefinedVision({ root, err, warn, approvalCited }) {
+  const file = join(root, REFINED_VISION_FILE);
+  if (!existsSync(file)) return;
+  const text = readFileSync(file, 'utf8');
+  const status = headerField(text, 'Status');
+  if (!status || !['draft', 'approved'].includes(status.value)) err(file, status?.line ?? null, 'Status must be draft or approved');
+  else if (status.value === 'approved') {
+    const revision = docRevision(text);
+    const rev = headerField(text, 'Revision');
+    if (!rev || rev.value !== revision) err(file, rev?.line ?? null, `approved refined vision has changed since approval: Revision must be ${revision}, and a changed vision needs a new approval`);
+    const appr = headerField(text, 'Approval');
+    approvalCited(file, appr?.line ?? null, appr?.value, { kind: 'vision', target: VISION_TARGET, revision }, 'approved refined vision');
+  }
+  const vision = headerField(text, 'Vision');
+  if (!vision || isEmptyCell(stripTicks(vision.value))) err(file, vision?.line ?? null, 'Vision: names the file holding the human\'s original vision');
+  else if (!existsSync(resolve(root, stripTicks(vision.value)))) warn(file, vision.line, `Vision: ${stripTicks(vision.value)} does not exist; the original vision is the source of intent and is never edited by agents`);
+}
+
 function validateOperationRecords({ root, err, warn, approvalCited, indexed, featureRequirements, issueCtx }) {
+  validateRefinedVision({ root, err, warn, approvalCited });
   const mission = readMission(root);
   if (mission.exists) {
     const status = headerField(mission.text, 'Status');
@@ -1128,12 +1178,13 @@ export function trackerSandboxExclusions(kind, filing) {
   return commands.map((c) => `${c} *`);
 }
 
+const SANDBOX_DENY_WRITE = [APPROVALS_FILE, APPROVAL_USES_FILE, ...HOOK_WRITTEN_FILES];
 export const BASE_CLAUDE_SETTINGS = {
-  permissions: { deny: ['Edit(/.agent-dev/approvals.jsonl)', 'Edit(/.agent-dev/approval-uses.jsonl)'] },
+  permissions: { deny: [...SANDBOX_DENY_WRITE, ...APPEND_ONLY_FILES].map((f) => `Edit(/${f})`) },
   sandbox: {
     enabled: true,
     allowUnsandboxedCommands: false,
-    filesystem: { denyWrite: ['.agent-dev/approvals.jsonl', '.agent-dev/approval-uses.jsonl'] },
+    filesystem: { denyWrite: SANDBOX_DENY_WRITE },
   },
 };
 
@@ -1191,7 +1242,7 @@ export function readIssueTracker(root) {
   };
 }
 
-function loadLocalIssues(root, read) {
+export function loadLocalIssues(root, read) {
   const dir = join(root, STATE_DIR, 'issues');
   const issues = new Map(); const misnamed = [];
   for (const e of listDir(dir)) {
@@ -1943,6 +1994,7 @@ export function operationState(root) {
       assignments.set(e.assignment, {
         id: e.assignment, item: e.item, role: e.role, run_id: e.run_id ?? null, branch: e.branch ?? null, worktree: e.worktree ?? null,
         base: e.base ?? null, attempt: e.attempt ?? 1, assigned_at: e.timestamp, agent_id: null, stopped: null, supervision: [], released: null, last_event_at: e.timestamp,
+        revisions: isPlainObject(e.revisions) ? e.revisions : null,
       });
       continue;
     }
@@ -2179,6 +2231,25 @@ function changedOnBranch(root, base, branch) {
   try { return git(root, ['diff', '--name-only', `${base}...${branch}`, '--']).split('\n').filter(Boolean); } catch { return null; }
 }
 
+/** The approved revision of every spec and contract a backlog item builds on, keyed "kind:target"; null where none is approved. */
+export function approvedRevisions(root, item) {
+  const ledger = loadLedger(root);
+  const approved = (kind, target) => {
+    const revision = currentRevision(root, kind, target);
+    return revision && evaluateApproval(ledger, { kind, target, revision }).valid ? revision : null;
+  };
+  const out = {};
+  for (const f of item?.features ?? []) for (const kind of ['pfs', 'strategy']) out[`${kind}:${f}`] = approved(kind, f);
+  for (const c of [...(item?.contracts ?? []), ...(item?.contract ? [item.contract] : [])]) out[`contract:${c}`] = approved('contract', c);
+  return out;
+}
+
+function invalidatedBy(root, a, item) {
+  if (!a.revisions || !BUILD_ROLES.includes(a.role)) return [];
+  const now = approvedRevisions(root, item);
+  return Object.entries(a.revisions).filter(([key, rev]) => now[key] !== rev).map(([key]) => key);
+}
+
 function observeAssignment(root, a, item, envelope, now) {
   const wt = a.worktree ? join(root, a.worktree) : null;
   const present = wt !== null && existsSync(wt);
@@ -2201,9 +2272,10 @@ function observeAssignment(root, a, item, envelope, now) {
   const owned = (item?.owns ?? []).map(globToRegExp);
   const outsideOwnership = BUILD_ROLES.includes(a.role) && item?.kind !== 'contract' ? productChanges.filter((f) => !owned.some((re) => re.test(f))) : [];
   const ledgerTouched = (changed ?? []).filter((f) => LEDGER_FILES.includes(f));
-  const state = a.stopped ? 'stopped' : !a.agent_id ? 'reserved' : idleMinutes > envelope.stall_minutes ? 'stalled' : 'running';
+  const invalidated = invalidatedBy(root, a, item);
+  const state = a.stopped ? 'stopped' : invalidated.length ? 'invalidated' : !a.agent_id ? 'reserved' : idleMinutes > envelope.stall_minutes ? 'stalled' : 'running';
   return {
-    ...a, state, last_activity: lastActivity, idle_minutes: Math.round(idleMinutes),
+    ...a, state, invalidated_by: invalidated, last_activity: lastActivity, idle_minutes: Math.round(idleMinutes),
     worktree_present: present, validation_errors: present ? validateProject(wt).errors.length : null,
     dirty: present ? gitTreeState(wt)?.dirty ?? null : null, slices, product_changes: productChanges.length,
     outside_ownership: outsideOwnership, ledger_touched: ledgerTouched,
@@ -2281,11 +2353,12 @@ export function operationStatus(root, { now = new Date() } = {}) {
   const stalled = assignments.filter((a) => a.state === 'stalled').map((a) => a.id);
   const stopped = assignments.filter((a) => a.state === 'stopped').map((a) => a.id);
   const reserved = assignments.filter((a) => a.state === 'reserved').map((a) => a.id);
+  const invalidated = assignments.filter((a) => a.invalidated_by.length).map((a) => a.id);
   const allDone = backlog.items.length > 0 && backlog.items.every((i) => ['accepted', 'held'].includes(i.status));
   return {
     mission: { exists: mission.exists, approved, envelope, problems: mission.problems },
     paused: op.paused, caps, started_at: op.started_at, elapsed_hours: Math.round(elapsedHours * 100) / 100, cost,
-    capacity, assignments, attention: { stopped, stalled, reserved },
+    capacity, assignments, attention: { stopped, stalled, reserved, invalidated },
     dispatchable: approved && !op.paused && !caps.length ? dispatchable : [],
     refinement_candidates: approved && !op.paused && !caps.length ? refinementCandidates : [],
     integration_queue: envelope.merge_to_integration ? backlog.integration_queue.filter((id) => !op.open.some((a) => a.item === id)) : [],
@@ -2383,6 +2456,7 @@ export function assignWork(root, { item: itemId, role, worktree = true, now = ne
   const previous = [...op.assignments].reverse().find((a) => a.item === itemId && a.role === role) ?? null;
   const n = op.assignments.length + 1;
   const record = { event: 'assigned', assignment: `W-${n}`, item: itemId, role, attempt: op.assignments.filter((a) => a.item === itemId && a.role === role).length + 1 };
+  if (BUILD_ROLES.includes(role)) record.revisions = approvedRevisions(root, it);
   if (worktree && ['feature', 'integration', 'contract', 'refinement'].includes(role)) {
     if (!isGitRepository(root)) throw new ContextError('the operation needs a git repository for its worktrees; pass --no-worktree to work in place');
     const integration = ensureIntegrationWorktree(root, envelope);
@@ -2510,7 +2584,9 @@ export function setPaused(root, paused, reason) {
 export function readFrictionLog(text) {
   const rows = parseCsv(text);
   const header = rows[0]?.cells.join(',') ?? '';
-  const columns = header === FRICTION_HEADER ? FRICTION_COLUMNS : header === LEGACY_FRICTION_HEADER ? FRICTION_COLUMNS.slice(0, 12) : null;
+  const columns = header === FRICTION_HEADER ? FRICTION_COLUMNS
+    : header === PRE_SEVERITY_FRICTION_HEADER ? FRICTION_COLUMNS.slice(0, 14)
+      : header === LEGACY_FRICTION_HEADER ? FRICTION_COLUMNS.slice(0, 12) : null;
   const named = columns ?? FRICTION_COLUMNS;
   return {
     header, columns, legacy: header === LEGACY_FRICTION_HEADER,
@@ -2572,8 +2648,9 @@ export function aggregateMetrics(root) {
     operation,
     rates: [
       rate(totals.reverts, accepted, 'reverts per accepted slice'),
-      rate(human.interventions, accepted, 'human interventions per accepted slice'),
-      rate(human.avoidable_interventions, human.interventions, 'avoidable share of human interventions'),
+      rate(human.interventions, accepted, 'engineering interventions per accepted slice'),
+      rate(human.ownership, accepted, 'product-ownership events per accepted slice'),
+      rate(human.avoidable_interventions, human.interventions, 'avoidable share of engineering interventions'),
       rate(human.attention_seconds, accepted, 'human attention seconds per accepted slice'),
       rate(totals.verified_required_checks, totals.required_checks, 'required-check coverage'),
       rate(totals.confirmed_review_defects, totals.total_review_findings, 'reviewer confirmed-defect yield'),
@@ -2586,7 +2663,7 @@ export function aggregateMetrics(root) {
         rate(operation.outcomes.replaced ?? 0, operation.build_assignments, 'replacement rate of build assignments'),
         rate(operation.supervision_total, operation.assignments, 'supervision interventions per assignment'),
         rate(operation.integration_failures, operation.integrations + operation.integration_failures, 'integration failure rate'),
-        rate(human.interventions, operation.items_accepted, 'human interventions per accepted backlog item'),
+        rate(human.interventions, operation.items_accepted, 'engineering interventions per accepted backlog item'),
       ] : []),
     ],
     missing,
@@ -2638,12 +2715,14 @@ function humanFriction(root, friction) {
     limitation_id: l.limitation_id, occurrences: l.occurrences, last_seen: l.last_seen,
     resolved: l.last_resolved !== null && Date.parse(l.last_resolved) >= Date.parse(l.last_seen),
   }));
-  const events = Object.values(eventsByType).reduce((a, b) => a + b, 0);
-  const avoidable = AVOIDABLE_HUMAN_EVENT_TYPES.reduce((n, t) => n + eventsByType[t], 0);
+  const count = (types) => types.reduce((n, t) => n + eventsByType[t], 0);
+  const avoidable = count(AVOIDABLE_HUMAN_EVENT_TYPES);
   return {
     approvals, approvals_by_kind: approvalsByKind, events_by_type: eventsByType,
-    interventions: friction ? approvals + events : null,
+    ownership: friction ? approvals + count(OWNERSHIP_EVENT_TYPES) : null,
+    interventions: friction ? count(INTERVENTION_EVENT_TYPES) : null,
     avoidable_interventions: friction ? avoidable : null,
+    experiments: friction ? eventsByType['human-experiment'] : null,
     attention_seconds: attention, events_without_attention_time: withoutAttention,
     capability_requests: capabilityRequests, friction_resolved: resolvedFriction,
     limitations: limitationList,

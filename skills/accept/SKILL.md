@@ -1,13 +1,12 @@
 ---
 name: accept
 description: "Run human acceptance of built features as one resumable operation: finish the objective work first, present only the decisions that need the human, then carry out exactly what the acceptance covers."
-disable-model-invocation: true
 argument-hint: "[feature-id ...]"
 ---
 
 # /accept [feature-id ...]
 
-This is the human's acceptance session, a capability rather than a role ([organization](references/organization.md)). You run it in the Tech Lead role for the delivered scope: you finish the objective work, present only the human's decisions and carry out exactly what the acceptance covers. You never decide acceptance yourself.
+This is the human's acceptance session, a capability rather than a role ([organization](references/organization.md)). It runs only in the human's main session, usually by the CEO, acting for the delivered scope as its Tech Lead would: you finish the objective work, present only the human's decisions and carry out exactly what the acceptance covers. You never decide acceptance yourself.
 
 Read the [shared contract](references/contract.md). Acceptance is the human's decision, and this skill makes it the only thing they have to do. It is resumable: every step reads the records and the ledger again, so an interrupted acceptance continues from what was recorded, and nothing already done is repeated.
 
@@ -31,8 +30,8 @@ In `awaiting-human`, send one message:
 
 - **What was verified:** a few lines with the revision under acceptance, requirement counts and links to the VFS and the check records. Known gaps by issue ID, without restating them.
 - **Each judgment check:** what to judge, and everything needed to judge it at once: the running application started by you with its URL or command, the recording or screenshot path, the steps. The human only looks and decides.
-- **Open decisions:** each with its options and your recommendation.
-- **The acceptance command** from the packet, with your recommendation on what it covers. `merge` lets agents merge exactly the accepted revision. `ship` lets them close the feature issues as shipped; recommend it only when merging this revision is how the feature reaches its users, or the human says it has shipped. Both are optional, and the human may cover neither.
+- **Open decisions:** each as a decision record with a neutral packet ([shape](assets/decision-record.md)), presented as the CEO presents packets.
+- **The acceptance command** from the packet, with what each coverage would authorize, neutrally. Frame the acceptance itself as an approval decision (`Approve as presented` or `Not as presented`, with the revision under acceptance) so the CEO's predictor predicts it; the ledger records the answer. `merge` lets agents merge exactly the accepted revision. `ship` lets them close the feature issues as shipped; say whether merging this revision is how the feature reaches its users. Both are optional, and the human may cover neither.
 
 Never ask the human to relay an approval ID or to restate a decision already in the ledger. If they reject the work or a judgment check fails, file the finding as a `defect` (or a `decision` issue) and stop; acceptance resumes once `tech-lead` has repaired it.
 

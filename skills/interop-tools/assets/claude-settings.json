@@ -2,7 +2,14 @@
   "permissions": {
     "deny": [
       "Edit(/.agent-dev/approvals.jsonl)",
-      "Edit(/.agent-dev/approval-uses.jsonl)"
+      "Edit(/.agent-dev/approval-uses.jsonl)",
+      "Edit(/.agent-dev/ceo/outcomes.jsonl)",
+      "Edit(/.agent-dev/ceo/prediction-stamps.jsonl)",
+      "Edit(/.agent-dev/ceo/delegated-decisions.jsonl)",
+      "Edit(/.agent-dev/ceo/swarm.jsonl)",
+      "Edit(/.agent-dev/ceo/agent-commits.jsonl)",
+      "Edit(/.agent-dev/ceo/predictions.jsonl)",
+      "Edit(/.agent-dev/ceo/packets.jsonl)"
     ]
   },
   "sandbox": {
@@ -11,7 +18,12 @@
     "filesystem": {
       "denyWrite": [
         ".agent-dev/approvals.jsonl",
-        ".agent-dev/approval-uses.jsonl"
+        ".agent-dev/approval-uses.jsonl",
+        ".agent-dev/ceo/outcomes.jsonl",
+        ".agent-dev/ceo/prediction-stamps.jsonl",
+        ".agent-dev/ceo/delegated-decisions.jsonl",
+        ".agent-dev/ceo/swarm.jsonl",
+        ".agent-dev/ceo/agent-commits.jsonl"
       ]
     }
   }

@@ -4,10 +4,14 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
-  APPROVAL_USES_FILE, BUILD_ROLES, LEDGER_FILES, MIRROR_FILE_RE, OPERATION_LOG, REMOTE_TRACKERS, STATE_DIR, WORKER_REPORT_RE, WORKTREES_DIR,
-  appendOperationEvent, completionProblems, consumeApproval, isAidProject, isTrackerWrite, operationState, parseYaml, readIssueTracker, resolveApproval,
-  syncGitHubIssues, validateProject,
+  APPEND_ONLY_FILES, APPROVAL_USES_FILE, BUILD_ROLES, HOOK_WRITTEN_FILES, LEDGER_FILES, MIRROR_FILE_RE, OPERATION_LOG, PREDICTIONS_FILE, REMOTE_TRACKERS, STATE_DIR,
+  SWARM_FILE, WORKER_REPORT_RE, WORKTREES_DIR, appendOperationEvent, completionProblems, consumeApproval, isAidProject, isTrackerWrite, operationState, parseYaml,
+  readIssueTracker, resolveApproval, syncGitHubIssues,
 } from './solo-lib.mjs';
+import {
+  appendLog, baseAgentType, captureOutcomes, exerciseDelegation, latestPacket, presentationProblems, readDecision, recordAgentCommits, recordAgentStart,
+  refTips, skillDecision, spawnDecision, stampPredictions, validateAll,
+} from './solo-ceo.mjs';
 
 const block = (msg) => { process.stderr.write(`SoloFactory: ${msg}\n`); process.exit(2); };
 const allow = () => process.exit(0);
@@ -26,6 +30,20 @@ const hookStateDir = join(snapshotsRoot, createHash('sha256').update(root).diges
 const AUTHORITY_FIELDS = ['developer_approval_required', 'permission_level', 'entrypoint', 'side_effects'];
 const APPROVE_IN_TERMINAL = 'Ask the human to record it in their own terminal with "solo approve" (or "solo-check approve").';
 
+const PROTECTED_FILES = [...LEDGER_FILES, ...HOOK_WRITTEN_FILES, ...APPEND_ONLY_FILES];
+const agentId = input.agent_id ?? null;
+const agentType = baseAgentType(input.agent_type);
+const lineHash = (line) => createHash('sha256').update(line).digest('hex');
+const journalFile = () => join(hookStateDir, 'journal.txt');
+const journal = () => new Set(existsSync(journalFile()) ? readFileSync(journalFile(), 'utf8').split('\n').filter(Boolean) : []);
+
+function hookAppend(projectRoot, rel, record) {
+  const written = appendLog(projectRoot, rel, record);
+  mkdirSync(hookStateDir, { recursive: true });
+  writeFileSync(journalFile(), `${lineHash(JSON.stringify(written))}\n`, { flag: 'a' });
+  return written;
+}
+
 const realOrNull = (p) => { try { return realpathSync(p); } catch { return null; } };
 const fileIdentity = (p) => { try { const s = statSync(p); return `${s.dev}:${s.ino}`; } catch { return null; } };
 
@@ -41,7 +59,7 @@ const sameFile = (a, b) => (process.platform === 'linux' ? a === b : a.toLowerCa
 function writesProtectedFile(p) {
   const { abs, real } = resolvedTarget(p);
   const identity = fileIdentity(abs);
-  const protectedFiles = LEDGER_FILES.map((f) => join(root, f));
+  const protectedFiles = PROTECTED_FILES.map((f) => join(root, f));
   const aliasesLedger = protectedFiles.some((f) => sameFile(abs, f)
     || sameFile(real, realOrNull(f) ?? f)
     || (identity !== null && identity === fileIdentity(f)));
@@ -124,7 +142,7 @@ function gateTrackerWrites(command) {
 }
 
 const snapshotFile = () => join(hookStateDir, `${String(input.tool_use_id ?? 'unknown').replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
-const readLedgerFiles = () => Object.fromEntries(LEDGER_FILES.map((f) => {
+const readLedgerFiles = () => Object.fromEntries(PROTECTED_FILES.map((f) => {
   const abs = join(root, f);
   return [f, existsSync(abs) ? readFileSync(abs, 'utf8') : null];
 }));
@@ -140,7 +158,7 @@ function discardAbandonedSnapshots() {
 function snapshotLedger() {
   mkdirSync(hookStateDir, { recursive: true });
   discardAbandonedSnapshots();
-  writeFileSync(snapshotFile(), JSON.stringify(readLedgerFiles()));
+  writeFileSync(snapshotFile(), JSON.stringify({ files: readLedgerFiles(), tips: refTips(root), started_at: new Date().toISOString() }));
 }
 
 function restore(file, content) {
@@ -149,33 +167,100 @@ function restore(file, content) {
   else { mkdirSync(dirname(abs), { recursive: true }); writeFileSync(abs, content); }
 }
 
-const onlyConsumesApprovals = (file, before, after) => file === APPROVAL_USES_FILE && after !== null && after.startsWith(before ?? '');
+const appended = (before, after) => after !== null && after.startsWith(before ?? '');
+const newLines = (before, after) => after.slice((before ?? '').length).split('\n').filter(Boolean);
+function acceptableChange(file, before, after) {
+  if (file === APPROVAL_USES_FILE) return appended(before, after);
+  if (APPEND_ONLY_FILES.includes(file)) return appended(before, after);
+  if (HOOK_WRITTEN_FILES.includes(file)) {
+    if (!appended(before, after)) return false;
+    const mine = journal();
+    return newLines(before, after).every((l) => mine.has(lineHash(l)));
+  }
+  return false;
+}
 
 function verifyLedgerUnchanged() {
   const file = snapshotFile();
   if (!existsSync(file)) block(`no ledger snapshot for this Bash command, so SoloFactory cannot confirm it left ${LEDGER_FILES.join(' and ')} unchanged. Run "solo validate" and report the gap to the human.`);
-  const before = JSON.parse(readFileSync(file, 'utf8'));
+  const snapshot = JSON.parse(readFileSync(file, 'utf8'));
+  const before = snapshot.files ?? snapshot;
   rmSync(file, { force: true });
   const after = readLedgerFiles();
   const reverted = [];
-  for (const f of LEDGER_FILES) {
-    if (before[f] === after[f] || onlyConsumesApprovals(f, before[f], after[f])) continue;
+  for (const f of PROTECTED_FILES) {
+    if (before[f] === after[f] || acceptableChange(f, before[f], after[f])) continue;
     restore(f, before[f]);
     reverted.push({ file: f, discarded: after[f] });
   }
-  if (!reverted.length) return;
+  if (!reverted.length) return snapshot;
   const detail = reverted.map((r) => `${r.file}${r.discarded === null ? ' (deleted)' : `:\n${r.discarded.slice(-2000)}`}`).join('\n');
-  block(`the approval ledger changed while your Bash command ran, so SoloFactory restored it to its state before the command. `
-    + 'Only the human grants approvals (solo approve), and only the SoloFactory hook records their use. '
+  block(`a protected SoloFactory record (${reverted.map((r) => r.file).join(', ')}) changed while your Bash command ran, so SoloFactory restored it to its state before the command. `
+    + 'Only the human grants approvals (solo approve); only the SoloFactory hook records approval uses, answers, delegated decisions, the agent tree and agent commits; predictions and packets are append-only. '
     + 'If the human recorded an approval at that moment, or a git operation such as checkout or pull changed the ledger, '
     + `tell the human; they must redo that change themselves. Discarded content:\n${detail}`);
+}
+
+const SOLO_COMMAND = String.raw`(?:solo|solo-check|\S*solo-check\.mjs|node\s+\S*solo-check\.mjs)`;
+const PREDICTOR_COMMAND = new RegExp(String.raw`^\s*${SOLO_COMMAND}\s+decision\s+(?:predict|history)\b[^;&|\x60$<>\n]*$`);
+const DECIDE_COMMAND = new RegExp(String.raw`(?:^|[\s;&|(])${SOLO_COMMAND}\s+decision\s+decide\s+(D-\d{4,})\b`);
+
+function gateSpawn(ti) {
+  const d = spawnDecision({ callerId: agentId, callerType: agentType, requestedType: ti.subagent_type });
+  if (!d.allowed) block(`only managers start agents in a SoloFactory organization: ${d.reason}.`);
+  hookAppend(root, SWARM_FILE, { event: 'spawn-requested', parent_id: agentId, parent_type: agentId ? agentType : 'main-session', child_type: baseAgentType(ti.subagent_type || 'general-purpose') });
+}
+
+function gateSkill(ti) {
+  const d = skillDecision({ callerId: agentId, callerType: agentType, skill: ti.skill ?? ti.command });
+  if (!d.allowed) block(`${d.reason}.`);
+}
+
+function gatePresentation(ti) {
+  for (const q of ti.questions ?? []) {
+    if (!/^D-\d{4,}$/.test(q.header ?? '')) continue;
+    if (agentId) block(`${q.header}: only the main session presents decisions to the human; end your turn with the decision ID instead.`);
+    const packet = latestPacket(root, q.header);
+    if (!packet) block(`${q.header} has no opened packet; run "solo-check decision open ${q.header}" first, then have the predictor record its prediction.`);
+    const problems = presentationProblems(packet, q, readDecision(root, q.header)?.hash ?? null);
+    if (problems.length) block(`${q.header} must be presented exactly as its neutral packet: ${problems.join('; ')}.`);
+  }
+}
+
+function gateSealedRead(ti) {
+  const p = ti.file_path ?? ti.path ?? '';
+  if (typeof p !== 'string' || !p) return;
+  const sealed = join(root, PREDICTIONS_FILE);
+  const target = resolvedTarget(p).abs;
+  const searchesSealedFolder = input.tool_name !== 'Read' && sameFile(target, dirname(sealed));
+  if (agentType !== 'predictor' && (sameFile(target, sealed) || searchesSealedFolder)) {
+    block('predictions are sealed until the human answers; "solo-check decision history" shows resolved ones, "solo-check calibration" the results.');
+  }
+}
+
+function gateCeoCommands(command) {
+  if (agentType === 'predictor' && !PREDICTOR_COMMAND.test(command)) {
+    block('the predictor may only run "solo-check decision predict <ID> --probabilities <JSON>" or "solo-check decision history", one command at a time.');
+  }
+  const decide = command.match(DECIDE_COMMAND);
+  if (!decide) return;
+  if (agentId) block('only the CEO, in the main session, exercises delegated authority.');
+  const r = exerciseDelegation(root, decide[1], { write: hookAppend });
+  if (r.decided) return;
+  if (r.audit) block(`${decide[1]} was drawn for a blind audit of delegated decisions: present it to the human as its neutral packet, exactly as if no delegation existed.`);
+  block(`${decide[1]} cannot be decided under delegation: ${r.eligibility.reasons.join('; ')}. Present it to the human.`);
 }
 
 function preToolUse() {
   const tool = input.tool_name;
   const ti = input.tool_input ?? {};
   try {
+    if (tool === 'Agent' || tool === 'Task') { gateSpawn(ti); return; }
+    if (tool === 'Skill') { gateSkill(ti); return; }
+    if (tool === 'AskUserQuestion') { gatePresentation(ti); return; }
+    if (['Read', 'Grep', 'Glob'].includes(tool)) { gateSealedRead(ti); return; }
     if (tool === 'Bash') {
+      gateCeoCommands(String(ti.command ?? ''));
       gateTrackerWrites(String(ti.command ?? ''));
       gateInteropInvocations(String(ti.command ?? ''));
       snapshotLedger();
@@ -203,19 +288,53 @@ function refreshIssueMirror(command) {
 }
 
 function postToolUse() {
+  if (input.tool_name === 'AskUserQuestion') {
+    try { captureOutcomes(root, input.tool_input, input.tool_response, { session_id: input.session_id ?? null }, hookAppend); } catch (e) { block(`hook error while recording the human's answer: ${e.message}`); }
+    return;
+  }
   if (input.tool_name !== 'Bash') return;
-  try { verifyLedgerUnchanged(); } catch (e) { block(`hook error while checking the approval ledger after a Bash command: ${e.message}`); }
-  refreshIssueMirror(String(input.tool_input?.command ?? ''));
+  let snapshot;
+  try { snapshot = verifyLedgerUnchanged(); } catch (e) { block(`hook error while checking the approval ledger after a Bash command: ${e.message}`); }
+  const command = String(input.tool_input?.command ?? '');
+  try {
+    stampPredictions(root, hookAppend);
+    if (snapshot?.tips && /\bgit\b/.test(command)) {
+      recordAgentCommits(root, snapshot.tips, { startedAt: snapshot.started_at, session_id: input.session_id ?? null, agent_id: agentId, agent_type: agentType || null, command, write: hookAppend });
+    }
+  } catch (e) { block(`hook error while recording predictions or agent commits: ${e.message}`); }
+  refreshIssueMirror(command);
+}
+
+function subagentStart() {
+  try { recordAgentStart(root, { agentId: input.agent_id, agentType: input.agent_type, write: hookAppend }); } catch { }
+}
+
+const ROUTING = 'SoloFactory project. Unless the human invoked a specific skill, handle this message through the `ceo` skill: '
+  + 'it routes intent, questions, defects and changes to the right manager. Answers to decision packets are recorded by the runtime.';
+
+function userPromptSubmit() {
+  const prompt = String(input.prompt ?? '').trimStart();
+  if (prompt.startsWith('/')) allow();
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: ROUTING } }));
+  process.exit(0);
 }
 
 const STOP_REPORT_HELP = 'End your final message with one line: SOLO-REPORT: done | blocked | failed — <one sentence>, then the evidence paths.';
 
+function recordStop(report) {
+  try { hookAppend(root, SWARM_FILE, { event: 'stopped', agent_id: input.agent_id ?? null, agent_type: input.agent_type ?? null, report }); } catch { }
+}
+
 function subagentStop() {
-  if (!existsSync(join(root, OPERATION_LOG))) allow();
-  const assignment = operationState(root).byAgent(input.agent_id);
-  if (!assignment) allow();
   const message = String(input.last_assistant_message ?? '');
-  const report = message.match(WORKER_REPORT_RE);
+  if (agentType === 'predictor' && !input.stop_hook_active && !/^\s*recorded D-\d{4,}\s*$/i.test(message)) {
+    block('end with exactly one line, "recorded <ID>": your prediction, the likely option and your reasoning stay sealed from the agent that presents the decision.');
+  }
+  const reported = message.match(WORKER_REPORT_RE);
+  if (!existsSync(join(root, OPERATION_LOG))) { recordStop(reported ? reported[1].toLowerCase() : null); allow(); }
+  const assignment = operationState(root).byAgent(input.agent_id);
+  if (!assignment) { recordStop(reported ? reported[1].toLowerCase() : null); allow(); }
+  const report = reported;
   if (!input.stop_hook_active) {
     if (!report) block(`you are ${assignment.id} in a SoloFactory operation. ${STOP_REPORT_HELP}`);
     if (report[1].toLowerCase() === 'done' && BUILD_ROLES.includes(assignment.role)) {
@@ -230,12 +349,13 @@ function subagentStop() {
     report: report ? report[1].toLowerCase() : null, summary: report ? report[2].trim().slice(0, 500) : message.slice(-500),
     transcript: input.agent_transcript_path ?? null,
   });
+  recordStop(report ? report[1].toLowerCase() : null);
   allow();
 }
 
 function stop() {
   if (input.stop_hook_active) allow();
-  const { errors } = validateProject(root);
+  const { errors } = validateAll(root);
   if (!errors.length) allow();
   const shown = errors.slice(0, 15).map((i) => `- ${i.file}${i.line ? `:${i.line}` : ''}: ${i.message}`).join('\n');
   block(`SoloFactory records failed validation (${errors.length} error(s)). Fix them, or report them to the human as blocked; do not report this work as complete or verified while they stand.\n${shown}`);
@@ -245,4 +365,6 @@ if (mode === 'pre-tool-use') preToolUse();
 else if (mode === 'post-tool-use') postToolUse();
 else if (mode === 'stop') stop();
 else if (mode === 'subagent-stop') { try { subagentStop(); } catch (e) { block(`hook error while checking a worker's stop: ${e.message}`); } }
+else if (mode === 'subagent-start') subagentStart();
+else if (mode === 'user-prompt-submit') userPromptSubmit();
 allow();

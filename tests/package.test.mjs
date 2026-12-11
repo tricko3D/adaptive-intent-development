@@ -34,7 +34,7 @@ describe('npm package', { skip: !hasNpm && 'npm is not on PATH' }, () => {
     tarball = join(work, info.filename);
     assert.equal(info.version, SOLO_VERSION);
     assert.deepEqual(info.files.map((f) => f.path).sort(),
-      ['LICENSE', 'README.md', 'bin/solo.mjs', 'package.json', 'runtime/solo-check.mjs', 'runtime/solo-lib.mjs']);
+      ['LICENSE', 'README.md', 'bin/solo.mjs', 'package.json', 'runtime/solo-ceo.mjs', 'runtime/solo-check.mjs', 'runtime/solo-lib.mjs']);
   });
 
   test('the packed CLI installs and runs without Claude Code, then uninstalls', () => {

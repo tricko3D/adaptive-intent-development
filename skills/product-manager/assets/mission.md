@@ -5,7 +5,7 @@ Revision: <output of `solo-check hash` on this file; any later edit changes it a
 Approval: <approval record ID from `solo-check approve --kind mission --target mission`, or pending>
 
 ## Intent
-<The product outcome this operation pursues, for whom, and why now. In the glossary's vocabulary.>
+<The part of the approved refined vision (.agent-dev/refined-vision.md, cite its Revision) this operation pursues, and why now. Cite the refined vision instead of restating it.>
 
 ## Outcomes
 <Checkable statements that say the mission is achieved, such as the features accepted or the journeys users can complete. A duration is not an outcome.>

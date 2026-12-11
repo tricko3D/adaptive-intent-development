@@ -13,7 +13,12 @@ import {
   SUPERVISION_ACTIONS, assignWork, attachWorker, backlogReport, integrateItem, ledgerRoot, operationStatus, releaseAssignment, setPaused, superviseWorker, ContextError, FEATURES_DIR, FORMAT_VERSION, UsageError, acceptanceReport,
   aggregateMetrics, currentRevision, docRevision, evaluateApproval, gitTreeState, isGitRevision, loadLedger, MIN_NODE_MAJOR, findProjectRoot,
   formatProblem, isAidProject, newApprovalId, projectClaudeSettings, recordCheck, resolveApproval, staleClaims, syncGitHubIssues, validateProject,
+  DELEGATION_FILE, REFINED_VISION_FILE,
 } from './solo-lib.mjs';
+import {
+  calibrationReport, decisionEligibility, delegatedLog, delegationStatus, impactReport, latestPacket, lifecycleReport, nextDecisionId, openDecision,
+  predictDecision, provenanceReport, resolvedDecisions, swarmState, trustReport, validateAll,
+} from './solo-ceo.mjs';
 
 export const EXIT = { OK: 0, FINDINGS: 1, USAGE: 2, CONTEXT: 3 };
 
@@ -106,6 +111,63 @@ const COMMANDS = {
       + '  integrate --item ID                  merge a verified item into the integration branch; exit 1 on conflict\n'
       + '  pause [--reason TEXT] | resume       stop or restart dispatching\n\n'
       + `${ROOT_HELP}\n${JSON_HELP}`,
+  },
+  lifecycle: {
+    summary: 'what happens next across the product lifecycle, each action with the manager that owns it',
+    usage: 'lifecycle [--root DIR] [--json]',
+    options: ['root', 'json'], positionals: 0,
+    help: () => 'The CEO\'s routing table: discovery, open decision packets, refinement, the mission, the operation and\n'
+      + `acceptance, each with its owner (product-manager, cto, ceo) and the human's pending decisions. Read-only.\n\n${ROOT_HELP}\n${JSON_HELP}`,
+  },
+  impact: {
+    summary: 'what a change to a feature or contract touches: items, contracts, assignments, verified claims',
+    usage: 'impact (--feature ID | --contract ID) [--root DIR] [--json]',
+    options: ['feature', 'contract', 'root', 'json'], positionals: 0,
+    help: () => 'List the backlog items, contracts, open assignments and verified claims a change to a feature or contract\n'
+      + `affects, following typed dependencies. Read-only.\n\n${ROOT_HELP}\n${JSON_HELP}`,
+  },
+  decision: {
+    summary: 'decision packets: next-id, open, predict, decide, status, history',
+    usage: 'decision SUBCOMMAND [ID] [options] [--root DIR] [--json]',
+    options: ['probabilities', 'model', 'root', 'json'], positionals: 2,
+    help: () => 'Neutral decision packets and the CEO\'s sealed predictions.\n\n'
+      + '  next-id                         the next free decision ID\n'
+      + '  open ID                         log the packet of a decision record whose Status is open, binding its text\n'
+      + '  predict ID --probabilities JSON [--model ID]\n'
+      + '                                  the predictor only: record a probability for every option; prints only "recorded"\n'
+      + '  decide ID                       print the CEO decision the SoloFactory hook recorded under delegation; exit 1 if none\n'
+      + '  status ID                       whether ID could be decided under delegation now, and why not\n'
+      + '  history                         resolved decisions with their predictions, for the predictor\'s context\n\n'
+      + `${ROOT_HELP}\n${JSON_HELP}`,
+  },
+  calibration: {
+    summary: 'how well the CEO\'s sealed predictions match the human\'s neutral answers',
+    usage: 'calibration [--root DIR] [--json]',
+    options: ['root', 'json'], positionals: 0,
+    help: () => 'Accuracy, Brier score, log loss, reliability bins, skill over a uniform baseline and precision lower bounds\n'
+      + 'at confidence cutoffs, per category, from runtime-captured answers only. Assisted, unpredicted and late\n'
+      + `predictions are excluded and counted. Read-only.\n\n${ROOT_HELP}\n${JSON_HELP}`,
+  },
+  delegation: {
+    summary: 'whether the CEO\'s delegated authority is in force, with trust and every revocation',
+    usage: 'delegation [--root DIR] [--json]',
+    options: ['root', 'json'], positionals: 0,
+    help: () => `The human's delegation policy (${DELEGATION_FILE}), its approval, revocations and organizational trust. Read-only.\n\n${ROOT_HELP}\n${JSON_HELP}`,
+  },
+  provenance: {
+    summary: 'product commits by who made them: agents, the human (voluntary or corrective), or unknown',
+    usage: 'provenance [--since REV] [--root DIR] [--json]',
+    options: ['since', 'root', 'json'], positionals: 0,
+    help: () => 'Classify commits that touch product paths. Agent commits are the ones the SoloFactory hook saw an agent create;\n'
+      + 'a missing co-author trailer is never evidence. Human commits are voluntary or corrective when tagged\n'
+      + `"Solo-Intent: experiment" or "Solo-Intent: correction", otherwise suspected-corrective or unclassified.\n\n${ROOT_HELP}\n${JSON_HELP}`,
+  },
+  swarm: {
+    summary: 'the agents the hook saw start and stop, with each one\'s parent',
+    usage: 'swarm [--agent ID] [--root DIR] [--json]',
+    options: ['agent', 'root', 'json'], positionals: 0,
+    help: () => 'The agent tree recorded by the SoloFactory hook. With --agent, that agent and its parent, which is whom a\n'
+      + `completion notification for it is forwarded to.\n\n${ROOT_HELP}\n${JSON_HELP}`,
   },
   'sync-issues': {
     summary: 'mirror solo-labelled GitHub issues into .agent-dev/issues/ (needs gh)',
@@ -245,7 +307,7 @@ const fmt = (i) => `${i.file}${i.line ? `:${i.line}` : ''}: ${i.message}`;
 
 function cmdValidate(opts) {
   const root = projectRoot(opts);
-  const res = validateProject(root);
+  const res = validateAll(root);
   const lines = [
     ...res.errors.map((i) => `error   ${fmt(i)}`),
     ...res.warnings.map((i) => `warning ${fmt(i)}`),
@@ -334,14 +396,15 @@ function cmdOperation(opts) {
       `mission: ${st.mission.exists ? (st.mission.approved ? 'approved' : 'not approved') : 'missing'}; ${st.paused ? 'paused; ' : ''}${st.caps.length ? `capped (${st.caps.join('; ')}); ` : ''}capacity ${st.capacity} of ${st.mission.envelope.concurrency}`,
       ...st.assignments.map((a) => `${a.state.padEnd(8)} ${a.id} ${a.role} ${a.item}${a.agent_id ? ` (${a.agent_id})` : ''}, idle ${a.idle_minutes} min`
         + `${a.validation_errors ? `, ${a.validation_errors} validation error(s)` : ''}${a.outside_ownership.length ? `, outside ownership: ${a.outside_ownership.join(', ')}` : ''}`
-        + `${a.ledger_touched.length ? ', CHANGES THE APPROVAL LEDGER' : ''}${a.stopped?.report ? `, reported ${a.stopped.report}: ${a.stopped.summary ?? ''}` : ''}`),
+        + `${a.ledger_touched.length ? ', CHANGES THE APPROVAL LEDGER' : ''}${a.invalidated_by.length ? `, built on superseded ${a.invalidated_by.join(', ')}: release it as cancelled` : ''}`
+        + `${a.stopped?.report ? `, reported ${a.stopped.report}: ${a.stopped.summary ?? ''}` : ''}`),
       `dispatch: ${st.dispatchable.join(', ') || 'nothing'}${st.refinement_candidates.length ? `; draft refinement: ${st.refinement_candidates.join(', ')}` : ''}`,
       `integrate: ${st.integration_queue.join(', ') || 'nothing'}`,
       ...st.human_decisions.map((d) => `decision ${d.type}: ${d.message}${d.blocks?.length ? ` (blocks ${d.blocks.join(', ')})` : ''}${d.command ? `\n  ${d.command}` : ''}`),
       ...(st.complete ? ['every backlog item is accepted or held'] : []),
     ];
     print(opts, st, lines.join('\n'));
-    const attention = st.attention.stopped.length + st.attention.stalled.length + st.dispatchable.length + st.integration_queue.length + st.refinement_candidates.length;
+    const attention = st.attention.stopped.length + st.attention.stalled.length + st.attention.invalidated.length + st.dispatchable.length + st.integration_queue.length + st.refinement_candidates.length;
     exit(attention ? EXIT.FINDINGS : EXIT.OK);
   }
   if (sub === 'assign') {
@@ -397,6 +460,7 @@ function cmdMetrics(opts) {
     'rates (numerator / denominator):',
     ...m.rates.map((r) => `  ${r.label}: ${show(r.value)} (${r.numerator ?? 'unknown'} / ${r.denominator ?? 'unknown'})`),
     'human involvement:',
+    `  product ownership (approvals, intent, decisions): ${m.human.ownership ?? 'unknown'}; engineering interventions: ${m.human.interventions ?? 'unknown'}; experiments: ${m.human.experiments ?? 'unknown'}`,
     `  approvals recorded: ${m.human.approvals}`,
     ...Object.entries(m.human.events_by_type).map(([k, v]) => `  ${k}: ${v}`),
     `  attention time: ${m.human.attention_seconds ?? 'unknown'}s${m.human.events_without_attention_time ? ` (${m.human.events_without_attention_time} event(s) without a time)` : ''}`,
@@ -450,7 +514,7 @@ function cmdApprove(opts) {
     if (kind === 'acceptance') return tree.revision;
     const revision = currentRevision(root, kind, target) ?? null;
     if (!revision && REVISION_BOUND_KINDS.includes(kind)) {
-      const file = { pfs: join(FEATURES_DIR, target, 'planned.md'), strategy: join(FEATURES_DIR, target, 'verification.md'), mission: MISSION_FILE, contract: `${CONTRACTS_DIR}/${target}.md` }[kind];
+      const file = { pfs: join(FEATURES_DIR, target, 'planned.md'), strategy: join(FEATURES_DIR, target, 'verification.md'), mission: MISSION_FILE, contract: `${CONTRACTS_DIR}/${target}.md`, vision: REFINED_VISION_FILE, delegation: DELEGATION_FILE }[kind];
       die(`${join(root, file)} not found`, EXIT.CONTEXT);
     }
     return revision;
@@ -465,9 +529,11 @@ function cmdApprove(opts) {
   const file = join(ledgerRoot(root), APPROVALS_FILE);
   mkdirSync(dirname(file), { recursive: true });
   appendFileSync(file, records.map((r) => `${JSON.stringify(r)}\n`).join(''));
-  const hint = (record) => (['pfs', 'strategy', 'mission', 'contract'].includes(kind)
+  const hint = (record) => (['pfs', 'strategy', 'mission', 'contract', 'vision'].includes(kind)
     ? `\nSet in the header:\n  Status: ${kind === 'contract' ? 'agreed' : 'approved'}\n  Revision: ${record.revision}\n  Approval: ${record.id}`
     : kind === 'run-config' ? `\nSet in .agent-dev/config.yaml:\n  approved: true\n  approval_ref: ${record.id}`
+      : kind === 'delegation' ? `\nThe CEO may now decide eligible decisions under ${DELEGATION_FILE} at revision ${record.revision}; any reversal or failed audit revokes it.`
+        : kind === 'reversal' ? `\nDelegated authority is revoked in full; the CEO asks you again.`
       : kind === 'acceptance' ? `${tree?.dirty ? '\nNote: product files had uncommitted changes; this accepts the committed revision only.' : ''}`
         + `\nCovers: ${record.covers?.join(', ') || 'acceptance only (no merge, no ship)'}. Agents find this approval themselves; run /accept to continue.`
         : '');
@@ -549,8 +615,140 @@ function cmdApprovals(opts) {
   exit(ledger.integrity.length ? EXIT.FINDINGS : EXIT.OK);
 }
 
+const pct = (v) => (v === null || v === undefined ? 'unknown' : v.toFixed(3));
+
+function cmdLifecycle(opts) {
+  const r = lifecycleReport(projectRoot(opts));
+  const lines = [
+    `refined vision: ${r.vision.exists ? (r.vision.approved ? 'approved' : 'awaiting approval') : 'missing'}; mission: ${r.mission.exists ? (r.mission.approved ? 'approved' : 'awaiting approval') : 'missing'}; delegation: ${r.delegation.active ? 'in force' : 'not in force'}`,
+    ...r.actions.map((a) => `${a.owner.padEnd(16)} ${a.action}: ${a.message}`),
+    ...r.human_decisions.map((d) => `human            ${d.type}: ${d.message}${d.command ? `\n  ${d.command}` : ''}`),
+    ...(r.complete ? ['every backlog item is accepted or held'] : []),
+  ];
+  print(opts, r, lines.join('\n'));
+}
+
+function cmdImpact(opts) {
+  if (!opts.feature === !opts.contract) die('impact needs exactly one of --feature or --contract');
+  const r = impactReport(projectRoot(opts), { feature: opts.feature ?? null, contract: opts.contract ?? null });
+  const lines = [
+    `items: ${r.items.map((i) => `${i.id} (${i.status})`).join(', ') || 'none'}`,
+    `contracts: ${r.contracts.map((c) => `${c.id} (${c.status})`).join(', ') || 'none'}`,
+    `open assignments: ${r.open_assignments.map((a) => `${a.id} on ${a.item}`).join(', ') || 'none'}`,
+    ...Object.entries(r.verified_claims).map(([f, ids]) => `verified claims of ${f} to re-prove if behaviour changes: ${ids.join(', ') || 'none'}`),
+  ];
+  print(opts, r, lines.join('\n'));
+}
+
+function cmdDecision(opts) {
+  const root = projectRoot(opts);
+  const [, sub, id] = opts._;
+  const run = (fn) => {
+    try { return fn(); } catch (e) {
+      if (e instanceof UsageError) die(e.message);
+      if (e instanceof ContextError) die(e.message, EXIT.FINDINGS);
+      throw e;
+    }
+  };
+  const needId = () => { if (!id) die(`decision ${sub} needs a decision ID`); };
+  if (sub === 'next-id') { const next = nextDecisionId(root); print(opts, { id: next }, next); return; }
+  if (sub === 'open') {
+    needId();
+    const r = run(() => openDecision(root, id));
+    print(opts, r.packet, `${r.already ? 'already open' : 'opened'} ${id} @ ${r.packet.packet_hash}; present it with header "${id}", the question and options exactly as logged, and "Need a recommendation" last`);
+    return;
+  }
+  if (sub === 'predict') {
+    needId();
+    if (!opts.probabilities) die('predict needs --probabilities');
+    const r = run(() => predictDecision(root, id, { probabilities: opts.probabilities, model: opts.model ?? null }));
+    print(opts, r, 'recorded');
+    return;
+  }
+  if (sub === 'decide') {
+    needId();
+    const packet = latestPacket(root, id);
+    const rec = packet ? delegatedLog(root).filter((x) => x.decision === id && x.packet_hash === packet.packet_hash).at(-1) : null;
+    if (rec?.type === 'decided') { print(opts, rec, `${rec.id}: ${id} decided under delegation ${rec.delegation}: ${rec.option}`); return; }
+    if (rec?.type === 'audit') { print(opts, rec, `${id} was drawn for a blind audit: present it to the human as a neutral packet`); exit(EXIT.FINDINGS); }
+    const { option, confidence, audit, ...e } = decisionEligibility(root, id, { draw: () => 1 });
+    print(opts, e, `no delegated decision recorded for ${id}. ${e.eligible ? 'It is eligible, but only the SoloFactory hook records delegated decisions (Claude Code with the plugin).' : `Present it to the human: ${e.reasons.join('; ')}`}`);
+    exit(EXIT.FINDINGS);
+  }
+  if (sub === 'status') {
+    needId();
+    const e = decisionEligibility(root, id, { draw: () => 1 });
+    const { option, confidence, audit, ...visible } = e;
+    print(opts, visible, e.eligible ? `${id} is eligible for a CEO decision under delegation ${e.delegation}` : `${id} goes to the human: ${e.reasons.join('; ')}`);
+    exit(e.eligible ? EXIT.OK : EXIT.FINDINGS);
+  }
+  if (sub === 'history') {
+    const r = resolvedDecisions(root).filter((x) => x.outcome);
+    print(opts, r, r.map((x) => `${x.decision} [${x.kind}/${x.category ?? 'uncategorized'}${x.counts ? '' : `, ${x.exclusion}`}] ${x.question} -> ${x.outcome.answer}`
+      + `${x.prediction ? ` (predicted ${x.prediction.top} at ${pct(x.prediction.p_top)})` : ''}`).join('\n') || 'no resolved decisions');
+    return;
+  }
+  die(`unknown decision subcommand "${sub ?? ''}"; use next-id, open, predict, decide, status or history`);
+}
+
+function cmdCalibration(opts) {
+  const r = calibrationReport(projectRoot(opts));
+  const block = (name, s) => [
+    `${name}: n ${s.n}, accuracy ${pct(s.accuracy)}, Brier ${pct(s.brier)} (uniform ${pct(s.brier_uniform)}), skill ${pct(s.skill)}, log loss ${pct(s.log_loss)}, ECE ${pct(s.ece)}`,
+    ...s.coverage.filter((c) => c.n).map((c) => `  confidence >= ${c.cutoff}: ${c.correct}/${c.n} correct, precision ${pct(c.precision)}, ${Math.round(r.confidence_level * 100)}% lower bound ${pct(c.lower_bound)}`),
+  ];
+  const lines = [
+    `resolved: ${r.resolved}; counted: ${r.counted}; excluded: ${Object.entries(r.excluded).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`,
+    ...block('overall', r.overall),
+    ...Object.entries(r.by_category).flatMap(([c, s]) => block(c, s)),
+    ...r.limits,
+  ];
+  print(opts, r, lines.join('\n'));
+}
+
+function cmdDelegation(opts) {
+  const root = projectRoot(opts);
+  const s = delegationStatus(root);
+  const t = trustReport(root, s.policy);
+  const lines = [
+    `delegation: ${s.active ? `in force (${s.grant.id})` : 'not in force; the CEO asks the human'}`,
+    ...s.reasons.map((x) => `  ${x}`),
+    ...s.revocations.map((x) => `  revoked: ${x}`),
+    `trust: ${t.trust === null ? `unknown (${t.reason})` : `${t.trust.toFixed(3)} (successes ${t.successes.length}, failure weight ${(t.beta - 1).toFixed(1)})`}`,
+  ];
+  print(opts, { ...s, trust: t }, lines.join('\n'));
+}
+
+function cmdProvenance(opts) {
+  const root = projectRoot(opts);
+  if (opts.since !== undefined && !isGitRevision(opts.since)) die(`invalid revision ${opts.since}`);
+  let r;
+  try { r = provenanceReport(root, { since: opts.since ?? null }); } catch (e) { if (e instanceof ContextError) die(e.message, EXIT.CONTEXT); throw e; }
+  const lines = [
+    `recording agent commits since: ${r.recording_since ?? 'not yet (no agent commit recorded)'}`,
+    `product commits: agent ${r.totals.agent}, human ${r.totals.human}, unknown ${r.totals.unknown}`,
+    `human: corrective ${r.totals.corrective}, suspected corrective ${r.totals.suspected_corrective}, voluntary ${r.totals.voluntary}, unclassified ${r.totals.unclassified}`,
+    ...r.commits.filter((c) => c.by === 'human').map((c) => `  ${c.sha.slice(0, 12)} ${c.at} ${c.classification}`),
+    r.note,
+  ];
+  print(opts, r, lines.join('\n'));
+}
+
+function cmdSwarm(opts) {
+  const s = swarmState(projectRoot(opts));
+  if (opts.agent) {
+    const a = s.byId(opts.agent);
+    if (!a) die(`the hook recorded no agent ${opts.agent}`, EXIT.FINDINGS);
+    print(opts, a, `${a.agent_id} (${a.agent_type}) started by ${a.parent_id ? `${a.parent_id} (${a.parent_type})` : 'the main session'}${a.stopped_at ? `, stopped ${a.stopped_at}` : ', running'}`);
+    return;
+  }
+  const lines = s.agents.map((a) => `${a.stopped_at ? 'stopped' : 'running'} ${a.agent_id} ${a.agent_type} <- ${a.parent_id ? `${a.parent_id} (${a.parent_type})` : 'main session'}`);
+  print(opts, s.agents, lines.join('\n') || 'no agents recorded');
+}
+
 const handlers = {
   validate: cmdValidate, stale: cmdStale, metrics: cmdMetrics, hash: cmdHash, record: cmdRecord, acceptance: cmdAcceptance, backlog: cmdBacklog, operation: cmdOperation,
+  lifecycle: cmdLifecycle, impact: cmdImpact, decision: cmdDecision, calibration: cmdCalibration, delegation: cmdDelegation, provenance: cmdProvenance, swarm: cmdSwarm,
   'sync-issues': cmdSyncIssues, 'claude-settings': cmdClaudeSettings, 'approval-status': cmdApprovalStatus, approvals: cmdApprovals, approve: cmdApprove,
 };
 

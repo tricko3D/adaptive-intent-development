@@ -16,23 +16,25 @@ const check = process.argv.includes('--check');
 const common = {
   references: ['contract.md', 'adaptive-harness.md', 'organization.md'],
   assets: ['friction.csv', 'run-metrics.json', 'harness-mechanisms.yaml', 'task-execution-profile.yaml',
-    'approval-record.json', 'run-event.json', 'architecture-rules.yaml', 'claude-settings.json', 'issue.md', 'feature-issue.md'],
-  scripts: ['solo-lib.mjs', 'solo-check.mjs'],
+    'approval-record.json', 'run-event.json', 'architecture-rules.yaml', 'claude-settings.json', 'issue.md', 'feature-issue.md',
+    'refined-vision.md', 'decision-record.md', 'delegation.yaml'],
+  scripts: ['solo-lib.mjs', 'solo-ceo.mjs', 'solo-check.mjs'],
 };
 
 // userOnly: the skill must carry `disable-model-invocation: true`; every other skill must not.
 // role: the sentence a role skill's body must start with, right after its frontmatter.
 const skills = {
   'setup': { userOnly: true, assets: ['issue-tracker-local.md', 'issue-tracker-github.md', 'issue-tracker-gitlab.md', 'domain.md'] },
-  'product-manager': { role: 'You are the Product Manager.', userOnly: true, references: ['operation.md'], assets: ['mission.md', 'backlog.yaml', 'contract.md', 'feature-index.md'] },
-  'product-analyst': { role: 'You are a Product Analyst.', userOnly: true, assets: ['planned-feature-spec.md', 'verified-feature-spec.md', 'feature-index.md', 'run-config.yaml'] },
-  'qa-lead': { role: 'You are the QA Lead.', userOnly: true, assets: ['verification-strategy.md', 'replay-manifest.yaml'] },
-  'cto': { role: 'You are the CTO.', userOnly: true, references: ['operation.md'], assets: ['mission.md', 'backlog.yaml', 'contract.md'] },
-  'tech-lead': { role: 'You are a Tech Lead.', references: ['rationalizations.md', 'build.md', 'operation.md'], assets: ['run-plan.yaml', 'run-config.yaml', 'replay-manifest.yaml', 'mission.md', 'backlog.yaml', 'contract.md'] },
+  'ceo': { role: 'You are the CEO.', references: ['operation.md'], assets: ['refined-vision.md', 'decision-record.md', 'delegation.yaml', 'mission.md', 'backlog.yaml', 'contract.md'] },
+  'product-manager': { role: 'You are the Product Manager.', references: ['operation.md'], assets: ['refined-vision.md', 'decision-record.md', 'mission.md', 'backlog.yaml', 'contract.md', 'feature-index.md'] },
+  'product-analyst': { role: 'You are a Product Analyst.', assets: ['decision-record.md', 'planned-feature-spec.md', 'verified-feature-spec.md', 'feature-index.md', 'run-config.yaml'] },
+  'qa-lead': { role: 'You are the QA Lead.', assets: ['decision-record.md', 'verification-strategy.md', 'replay-manifest.yaml'] },
+  'cto': { role: 'You are the CTO.', references: ['operation.md'], assets: ['decision-record.md', 'mission.md', 'backlog.yaml', 'contract.md'] },
+  'tech-lead': { role: 'You are a Tech Lead.', references: ['rationalizations.md', 'build.md', 'operation.md'], assets: ['decision-record.md', 'run-plan.yaml', 'run-config.yaml', 'replay-manifest.yaml', 'mission.md', 'backlog.yaml', 'contract.md'] },
   'developer': { role: 'You are a Developer.', references: ['rationalizations.md', 'build.md'], assets: ['run-config.yaml', 'replay-manifest.yaml'] },
   'reviewer': { role: 'You are an independent Reviewer.', references: ['rationalizations.md'] },
   'qa-engineer': { role: 'You are a QA Engineer.', assets: ['replay-manifest.yaml'] },
-  'accept': { userOnly: true, assets: ['run-plan.yaml'] },
+  'accept': { assets: ['run-plan.yaml', 'decision-record.md'] },
   'tdd': { references: ['rationalizations.md'] },
   'maintain-feature-map': { assets: ['feature-index.md', 'verified-feature-spec.md'] },
   'interop-tools': { assets: ['interop-tool.yaml'] },
@@ -45,7 +47,8 @@ const notSkills = new Set(['solo-check', 'approval-status', 'long-running', 'tim
   'interop-permission', 'run-config', 'architecture-rules', 'measured-value', 'review-candidate', 'retired-mechanism', 'draft-only', 'follow-up', 'sync-issues', 'claude-settings',
   'objective-work', 'awaiting-human', 'human-judgment', 'agent-builds', 'access-request', 'human-decision', 'human-avoidable',
   'human-mechanical', 'environment-limitation', 'capability-request', 'friction-resolved', 'merge_to_integration', 'draft_refinement',
-  'refinement-candidates']);
+  'refinement-candidates', 'human-intent', 'human-defect-report', 'human-correction', 'human-experiment', 'next-id', 'open-packet', 'draft-mission',
+  'refined-vision', 'decision-record', 'agent-commits', 'non-delegable']);
 
 const ROLE_SECTIONS = ['Mission and responsibilities', 'Delegated authority', 'Outside your authority', 'Inputs and outputs',
   'Delegation and reporting', 'Escalation', 'Evidence and completion', 'Rationalizations and failure modes'];
@@ -165,6 +168,26 @@ for (const [name, extra] of Object.entries(skills)) {
   }
   for (const [, word] of body.matchAll(/`([a-z][a-z0-9]*(?:-[a-z0-9]+)+)`/g)) {
     if (!skills[word] && !notSkills.has(word)) errors.push(`skills/${name}: \`${word}\` is not a skill in this library (add it to notSkills in scripts/sync.mjs if it is not meant to be one)`);
+  }
+}
+
+const agentsDir = join(root, 'agents');
+const agentNames = new Set(['cto', 'product-manager', 'product-analyst', 'qa-lead', 'tech-lead', 'developer', 'reviewer', 'qa-engineer', 'predictor', 'researcher']);
+const foundAgents = existsSync(agentsDir) ? readdirSync(agentsDir).filter((f) => f.endsWith('.md')) : [];
+for (const n of agentNames) if (!foundAgents.includes(`${n}.md`)) errors.push(`agents/${n}.md is missing; the organization's tree needs it`);
+for (const f of foundAgents) {
+  const name = f.replace(/\.md$/, '');
+  if (!agentNames.has(name)) errors.push(`agents/${f} is not a role in the organization's tree`);
+  const text = readFileSync(join(agentsDir, f), 'utf8').replace(/\r\n?/g, '\n');
+  const fm = text.match(/^---\n([\s\S]*?)\n---\n/);
+  let meta = null;
+  if (!fm) { errors.push(`agents/${f}: must start with a --- frontmatter block`); continue; }
+  try { meta = parseYaml(fm[1], `agents/${f} frontmatter`); } catch (e) { errors.push(e.message); continue; }
+  if (meta?.name !== name) errors.push(`agents/${f}: frontmatter name must match the file name`);
+  if (typeof meta?.description !== 'string' || !meta.description.trim()) errors.push(`agents/${f}: missing description`);
+  for (const s of Array.isArray(meta?.skills) ? meta.skills : []) {
+    if (!skills[s]) errors.push(`agents/${f}: preloads unknown skill ${s}`);
+    else if (skills[s].userOnly) errors.push(`agents/${f}: preloads ${s}, which is user-invoked only, so Claude Code would skip it`);
   }
 }
 

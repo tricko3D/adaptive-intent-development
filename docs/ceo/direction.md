@@ -1,6 +1,6 @@
 # CEO, unified lifecycle and calibrated decision authority: implementation direction
 
-Status: direction agreed 2026-12-11; spikes S4–S7 pending before phase 1. Inputs: `vision.md` (original intent), `decisions.md` (why), and an audit of SoloFactory 0.11.0 on `main` (`c027e07`). Nothing here is implemented yet. Illustrative numbers stay illustrative; every threshold is a measured value the human approves later.
+Status: direction agreed 2026-12-11 (D-001 to D-015); phases 1–4 implemented in SoloFactory 0.12.0, not yet exercised on DeltaPad (§14). Inputs: `vision.md` (original intent), `decisions.md` (why), and an audit of SoloFactory 0.11.0 on `main` (`c027e07`). Nothing here is implemented yet. Illustrative numbers stay illustrative; every threshold is a measured value the human approves later.
 
 **Acceptance criterion:** the human interacts with SoloFactory primarily as a product owner and user (D-002). Everything below is judged by whether it removes engineering-process work from the human without weakening an invariant.
 
@@ -296,3 +296,39 @@ Deliberately left for later, all measured values approved with a future `delegat
 - trust weights and floor;
 - audit rate;
 - severity rubric. Proposal: agents assign severity from a rubric (security, data loss and access loss are critical), the human can override, and a defect the human reports is never rated below the rubric.
+
+## 14. Implementation status (SoloFactory 0.12.0)
+
+All four phases are implemented. The new runtime module is `runtime/solo-ceo.mjs`.
+
+| Phase | What exists |
+|---|---|
+| 1. Entry and baseline | The `ceo` skill. Plugin agents for every role in the tree, plus the predictor and researcher. The spawn table and the hook gate on `Agent`, and the role-skill gate on `Skill`. The `swarm` registry and `solo swarm` for routing completions. `UserPromptSubmit` routing and the `setup` routing block. `solo lifecycle`. The refined vision with the `vision` approval kind, and the decision-record template. Friction types `human-intent`, `human-defect-report`, `human-correction` and `human-experiment`, with `severity`. Ownership is reported apart from intervention in `solo metrics`. Agent-commit provenance and `solo provenance`. |
+| 2. Neutral decisions and prediction | `solo decision open` (neutrality and completeness lint; packet hash, logged append-only). `solo decision predict` (the predictor only; prints `recorded`). The hook refuses any `AskUserQuestion` presentation of a packet that differs from what was logged, and captures the answer. Prediction stamps prove ordering. `Need a recommendation` marks the decision assisted. Approval decisions resolve from the ledger. `solo calibration` reports accuracy, Brier score, log loss, ECE, uniform-baseline skill, coverage and Clopper–Pearson bounds, and excluded counts. Predictions are sealed from the file tools, and the predictor's final message is limited to `recorded <ID>`. |
+| 3. Delegation | `.agent-dev/delegation.yaml` and the `delegation` and `reversal` approval kinds. `solo decision decide` is admitted only by the hook: a delegable kind, a delegated category, a neutral packet, the cutoff, minimum count, precision lower bound and skill, and an unrevoked delegation. Blind audit draws are made by the runtime. Trust is a Beta posterior weighted by severity, with a correction factor. Revocation is total on a reversal, an audit disagreement or trust below the floor. `solo delegation` reports it all. |
+| 4. Change cascade | Assignments record approved revisions; `invalidated` appears in `operation status`. `solo impact`. |
+
+**Protection.** The hook journals every record it writes, so a concurrent Bash command can never cause it to revert the hook's own entries, and restores any other change. The new hook-written logs are in the sandbox write-deny list.
+
+**Verified:**
+- 133 automated tests pass. The CEO behaviour is covered in `tests/ceo.test.mjs`, and the cascade test is in `tests/solo.test.mjs`.
+- `scripts/sync.mjs --check` passes.
+- A live smoke test with Claude Code 2.1.332 and `--plugin-dir` (headless) showed:
+  - the routing context reaches the main session;
+  - plugin agents appear as `solo:<role>` and preload their role skill (with `skills: [cto]`);
+  - the spawn gate refused a CTO starting a general-purpose agent;
+  - the swarm log recorded each agent with its parent.
+
+**Not yet verified:**
+- The full interactive loop on a real project: discovery waves, packets answered through the picker, the CEO forwarding Tech Lead completions to a background CTO, and the `/loop` heartbeat.
+- Behaviour across long sessions.
+- That the CEO actually follows the skill under real load, rather than doing managers' work itself.
+
+These are the questions for the DeltaPad evaluation.
+
+**Known limits, stated honestly:**
+- The predictions seal stops the file tools, not a shell `cat`.
+- Pairing an agent with its parent is by type and order. It is unambiguous for every edge in the tree except researchers started concurrently by the CEO and the Product Manager.
+- Delegation and outcome capture need the plugin's hooks, and fail closed elsewhere.
+- Corrective/voluntary classification without a trailer is a heuristic: "suspected corrective" near a defect.
+

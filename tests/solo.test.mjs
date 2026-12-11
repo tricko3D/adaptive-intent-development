@@ -792,14 +792,14 @@ describe('Claude Code settings for the sandbox', () => {
     const { settings, changed } = mergeClaudeSettings(existing, required);
     assert.equal(settings.model, 'opus');
     assert.deepEqual(settings.permissions.allow, ['Bash(npm test)']);
-    assert.deepEqual(settings.permissions.deny, ['Edit(/.agent-dev/approvals.jsonl)', 'Read(.env)', 'Edit(/.agent-dev/approval-uses.jsonl)']);
+    assert.deepEqual(settings.permissions.deny, ['Edit(/.agent-dev/approvals.jsonl)', 'Read(.env)', ...BASE_CLAUDE_SETTINGS.permissions.deny.filter((d) => d !== 'Edit(/.agent-dev/approvals.jsonl)')]);
     assert.equal(settings.sandbox.enabled, true);
     assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
     assert.equal(settings.sandbox.enableWeakerNetworkIsolation, true);
     assert.deepEqual(settings.sandbox.excludedCommands.slice(0, 2), ['docker *', 'gh issue list *']);
     assert.equal(settings.sandbox.excludedCommands.filter((c) => c === 'gh issue list *').length, 1);
     assert.ok(settings.sandbox.excludedCommands.includes('solo sync-issues *'));
-    assert.deepEqual(settings.sandbox.filesystem, { denyRead: ['~/secrets'], denyWrite: ['.agent-dev/approvals.jsonl', '.agent-dev/approval-uses.jsonl'] });
+    assert.deepEqual(settings.sandbox.filesystem, { denyRead: ['~/secrets'], denyWrite: BASE_CLAUDE_SETTINGS.sandbox.filesystem.denyWrite });
     assert.deepEqual(settings.sandbox.network, { allowLocalBinding: true });
     assert.deepEqual(changed, [{ key: 'sandbox.enabled', from: false, to: true }]);
     assert.deepEqual(existing.sandbox.excludedCommands, ['docker *', 'gh issue list *']);
@@ -887,7 +887,7 @@ describe('solo-check metrics', () => {
     const rate = (label) => m.rates.find((x) => x.label === label);
     assert.equal(rate('reverts per accepted slice').value, 0.5);
     assert.equal(rate('cost per accepted slice (USD)').value, 2);
-    assert.equal(rate('avoidable share of human interventions').value, null);
+    assert.equal(rate('avoidable share of engineering interventions').value, null);
     assert.equal(m.friction_events_by_type.revert, 1);
   });
 });
@@ -1226,7 +1226,7 @@ describe('Claude Code hook', () => {
       const { pre, post } = bashRound(root, `write-${k}`, command, effect);
       assert.equal(pre.status, 0, command);
       assert.equal(post.status, 2, command);
-      assert.match(post.stderr, /ledger changed while your Bash command ran/, command);
+      assert.match(post.stderr, /protected SoloFactory record \(\.agent-dev\/approval(s|-uses)\.jsonl\) changed while your Bash command ran/, command);
       assert.equal(readFileSync(file, 'utf8'), genuine, command);
       assert.equal(readFileSync(uses, 'utf8'), consumed, command);
     }
@@ -1497,7 +1497,7 @@ describe('verification strategy: proof modes and environmental prerequisites', (
 
 describe('human friction', () => {
   const header = () => readFileSync(join(repo, 'templates/friction.csv'), 'utf8').trim();
-  const row = (id, type, { seconds = '', limitation = '', evidence = '', ts = '2026-12-10T10:00:00Z' } = {}) => `${ts},${id},R1,F-001,s1,lead,build,${type},,,why,${evidence},${seconds},${limitation}`;
+  const row = (id, type, { seconds = '', limitation = '', evidence = '', ts = '2026-12-10T10:00:00Z', severity = '' } = {}) => `${ts},${id},R1,F-001,s1,lead,build,${type},,,why,${evidence},${seconds},${limitation},${severity}`;
 
   test('friction rows carry human time and limitation IDs that the event types need', () => {
     const root = baseline();
@@ -1513,7 +1513,7 @@ describe('human friction', () => {
     write(root, { '.agent-dev/friction.csv': `${header().split(',').slice(0, 12).join(',')}\n2026-12-10T10:00:00Z,E1,R1,F-001,s1,lead,build,revert,D1,1,r,ev\n` });
     const res = validateProject(root);
     assert.deepEqual(res.errors, []);
-    assert.match(res.warnings.map((w) => w.message).join('\n'), /add the human_seconds and limitation_id columns/);
+    assert.match(res.warnings.map((w) => w.message).join('\n'), /add the human_seconds, limitation_id and severity columns/);
     const m = JSON.parse(cli(root, 'metrics', '--json').stdout);
     assert.equal(m.friction_events_by_type.revert, 1);
     assert.equal(m.human.attention_seconds, null);
@@ -1540,16 +1540,52 @@ describe('human friction', () => {
     const m = JSON.parse(cli(root, 'metrics', '--json').stdout);
     const rate = (label) => m.rates.find((x) => x.label === label);
     assert.equal(m.human.approvals, 2);
-    assert.deepEqual(m.human.events_by_type, { 'human-decision': 1, 'human-avoidable': 1, 'human-mechanical': 1 });
+    assert.equal(m.human.events_by_type['human-decision'], 1);
+    assert.equal(m.human.events_by_type['human-avoidable'], 1);
+    assert.equal(m.human.events_by_type['human-mechanical'], 1);
     assert.equal(m.human.attention_seconds, 420);
     assert.equal(m.human.events_without_attention_time, 1);
-    assert.deepEqual(rate('human interventions per accepted slice'), { label: 'human interventions per accepted slice', numerator: 5, denominator: 2, value: 2.5 });
-    assert.equal(rate('avoidable share of human interventions').value, 2 / 5);
+    assert.deepEqual(rate('engineering interventions per accepted slice'), { label: 'engineering interventions per accepted slice', numerator: 2, denominator: 2, value: 1 });
+    assert.deepEqual(rate('product-ownership events per accepted slice'), { label: 'product-ownership events per accepted slice', numerator: 3, denominator: 2, value: 1.5 });
+    assert.equal(rate('avoidable share of engineering interventions').value, 1);
     assert.equal(rate('human attention seconds per accepted slice').value, 210);
     assert.deepEqual(m.human.recurring_unresolved_limitations, ['port-in-use']);
     assert.equal(m.human.capability_requests, 1);
     const text = cli(root, 'metrics').stdout;
     assert.match(text, /recurring unresolved limitations: port-in-use/);
+  });
+
+  test('product ownership never counts as intervention; defects and corrections do, and need a severity', () => {
+    const root = baseline();
+    write(root, {
+      '.agent-dev/friction.csv': [header(),
+        row('E1', 'human-intent'),
+        row('E2', 'human-intent'),
+        row('E3', 'human-experiment'),
+        row('E4', 'human-defect-report', { severity: 'major' }),
+        row('E5', 'human-correction', { severity: 'critical' }),
+      ].join('\n') + '\n',
+      '.agent-dev/runs/R1/metrics.json': JSON.stringify({ accepted_slices: 2, attempted_slices: 2 }),
+    });
+    assert.deepEqual(messages(root), []);
+    const m = JSON.parse(cli(root, 'metrics', '--json').stdout);
+    assert.equal(m.human.ownership, 2);
+    assert.equal(m.human.interventions, 2);
+    assert.equal(m.human.experiments, 1);
+    assert.equal(m.human.avoidable_interventions, 0);
+
+    write(root, { '.agent-dev/friction.csv': [header(), row('E1', 'human-defect-report'), row('E2', 'human-intent', { severity: 'huge' })].join('\n') + '\n' });
+    const errs = messages(root).join('\n');
+    assert.match(errs, /human-defect-report needs a severity/);
+    assert.match(errs, /severity must be empty or one of minor, major, critical/);
+  });
+
+  test('a friction log without the severity column stays valid, with a warning to add it', () => {
+    const root = baseline();
+    write(root, { '.agent-dev/friction.csv': `${header().split(',').slice(0, 14).join(',')}\n2026-12-10T10:00:00Z,E1,R1,F-001,s1,lead,build,human-defect-report,,,why,,,\n` });
+    const res = validateProject(root);
+    assert.deepEqual(res.errors, []);
+    assert.match(res.warnings.map((w) => w.message).join('\n'), /add the severity column/);
   });
 });
 
@@ -1810,6 +1846,7 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
   const op = (root, ...args) => solo(root, 'operation', ...args, '--json');
   const opJson = (root, ...args) => { const r = op(root, ...args); assert.ok([0, 1].includes(r.status), r.stderr); return JSON.parse(r.stdout); };
   const statusOf = (root) => Object.fromEntries(JSON.parse(solo(root, 'backlog', '--json').stdout).items.map((i) => [i.id, i.status]));
+  const currentPfs = (root, f) => JSON.parse(solo(root, 'hash', join(root, '.features', f, 'planned.md'), '--json').stdout).revision;
   const commitAll = (dir, msg) => { gitIn(dir, 'add', '-A'); gitIn(dir, 'commit', '-qm', msg); return gitIn(dir, 'rev-parse', 'HEAD').trim(); };
 
   function project({ mergeToIntegration = 'yes', concurrency = 2 } = {}) {
@@ -1996,6 +2033,28 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
       assert.match(errs, re);
     }
   });
+
+  test('an assignment built on intent that changes is invalidated, and impact lists what the change touches', () => {
+    const root = approved();
+    const a = opJson(root, 'assign', '--item', 'B-001');
+    assert.ok(a.assignment.revisions['contract:C-001']);
+    let st = opJson(root, 'status');
+    assert.deepEqual(st.attention.invalidated, []);
+    const contract = join(root, '.agent-dev/contracts/C-001.md');
+    writeFileSync(contract, `${readFileSync(contract, 'utf8')}\nAmended: totals include tax.\n`);
+    st = opJson(root, 'status');
+    assert.deepEqual(st.attention.invalidated, [a.assignment.id]);
+    const w = st.assignments.find((x) => x.id === a.assignment.id);
+    assert.equal(w.state, 'invalidated');
+    assert.deepEqual(w.invalidated_by, ['contract:C-001']);
+    assert.match(solo(root, 'operation', 'status').stdout, /built on superseded contract:C-001: release it as cancelled/);
+    const byContract = JSON.parse(solo(root, 'impact', '--contract', 'C-001', '--json').stdout);
+    assert.deepEqual(byContract.items.map((i) => i.id).sort(), ['B-001', 'B-002', 'B-003', 'B-004']);
+    assert.deepEqual(byContract.open_assignments.map((x) => x.item), ['B-001']);
+    const byFeature = JSON.parse(solo(root, 'impact', '--feature', 'F-001', '--json').stdout);
+    assert.deepEqual(byFeature.items.map((i) => i.id).sort(), ['B-002', 'B-004']);
+    assert.ok(currentPfs(root, 'F-001').startsWith('sha256:'));
+  });
 });
 
 describe('scripts/sync.mjs --check', () => {
@@ -2015,7 +2074,9 @@ describe('scripts/sync.mjs --check', () => {
   const cases = [
     ['broken link with a fragment', (r) => edit(r, 'skills/developer/SKILL.md', (t) => `${t}\nSee [x](references/missing.md#a).\n`), /broken link references\/missing.md/],
     ['name and description outside the frontmatter', (r) => edit(r, 'skills/reviewer/SKILL.md', (t) => t.replace(/^---\n[\s\S]*?\n---\n/, '') + '\nname: reviewer\ndescription: x\n'), /frontmatter/],
-    ['missing disable-model-invocation', (r) => edit(r, 'skills/cto/SKILL.md', (t) => t.replace('disable-model-invocation: true\n', '')), /must set disable-model-invocation/],
+    ['missing disable-model-invocation', (r) => edit(r, 'skills/setup/SKILL.md', (t) => t.replace('disable-model-invocation: true\n', '')), /must set disable-model-invocation/],
+    ['agent preloading a user-only skill', (r) => edit(r, 'agents/cto.md', (t) => t.replace('  - cto', '  - setup')), /preloads setup, which is user-invoked only/],
+    ['missing role agent', (r) => rmSync(join(r, 'agents/predictor.md')), /agents\/predictor.md is missing/],
     ['invalid template', (r) => edit(r, 'templates/run-config.yaml', (t) => `${t}\nlimits: [unclosed\n`), /templates\/run-config.yaml/],
     ['role skill without its role assignment', (r) => edit(r, 'skills/tech-lead/SKILL.md', (t) => t.replace('You are a Tech Lead.', 'Coordinate the build.')), /must start, right after the frontmatter, with "You are a Tech Lead\."/],
     ['role skill without an authority section', (r) => edit(r, 'skills/qa-lead/SKILL.md', (t) => t.replace('## Outside your authority', '## Limits')), /qa-lead: role skill lacks a "## Outside your authority" section/],

@@ -1,0 +1,18 @@
+# The human's standing delegation of decisions to the CEO. Approve it with
+#   solo approve --kind delegation --target ceo
+# Any edit changes its revision and needs a new approval. An unset (null) value makes delegation
+# unavailable. Only refinement decisions are delegable in this version; vision, mission, authority,
+# security, budget, verification, acceptance, deployment and destructive decisions never are.
+categories: []
+min_decisions: null
+confidence_cutoff: null
+precision_lower_bound: null
+confidence_level: null
+min_skill: null
+audit_rate: null
+trust_floor: null
+correction_factor: null
+severity_weights:
+  minor: null
+  major: null
+  critical: null

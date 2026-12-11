@@ -1,6 +1,6 @@
 {
   "name": "solofactory",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "SoloFactory: the solo command-line tool for validating SoloFactory project records and recording the human's approvals.",
   "private": true,
   "type": "module",
@@ -10,6 +10,7 @@
   "files": [
     "bin/solo.mjs",
     "runtime/solo-check.mjs",
+    "runtime/solo-ceo.mjs",
     "runtime/solo-lib.mjs"
   ],
   "engines": {

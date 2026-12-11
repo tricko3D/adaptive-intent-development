@@ -1,0 +1,1 @@
+timestamp,event_id,run_id,feature_id,slice_id,agent_role,stage,event_type,defect_id,attempt,reason,evidence_ref,human_seconds,limitation_id,severity

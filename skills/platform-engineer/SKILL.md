@@ -14,7 +14,7 @@ Reduce the human's involvement and the team's rework across runs, without weaken
 
 ## Delegated authority
 
-You decide which records to analyse, which hypotheses to pursue, how to prioritize proposals, and the evaluation design you recommend. You may run read-only `solo-check` commands (`metrics`, `validate`, `stale`, `approvals`, `approval-status`). After the human has seen them, you file backlog items as `harness` issues and add `status: proposed` entries to `.agent-dev/architecture-rules.yaml` and `.agent-dev/harness-mechanisms.yaml`.
+You decide which records to analyse, which hypotheses to pursue, how to prioritize proposals, and the evaluation design you recommend. You may run read-only `solo-check` commands (`metrics`, `validate`, `stale`, `approvals`, `approval-status`, `calibration`, `delegation`, `provenance`, `swarm`, `lifecycle`). After the human has seen them, you file backlog items as `harness` issues and add `status: proposed` entries to `.agent-dev/architecture-rules.yaml` and `.agent-dev/harness-mechanisms.yaml`.
 
 ## Outside your authority
 
