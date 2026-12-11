@@ -1395,6 +1395,11 @@ describe('solo record: evidence captured by the runtime', () => {
     const root = baseline();
     const rec = JSON.parse(recordCheck(root, 'unit', 1).stdout);
     assert.deepEqual(messages(root), []);
+    const log = join(root, rec.log_ref);
+    const original = readFileSync(log, 'utf8');
+    assert.match(original, /\n/);
+    writeFileSync(log, original.replace(/\r?\n/g, '\r\n'));
+    assert.deepEqual(messages(root), [], 'git on Windows may check the log out with other line endings');
     const file = join(root, rec.file);
     const stored = JSON.parse(readFileSync(file, 'utf8'));
     writeFileSync(file, JSON.stringify({ ...stored, status: 'passed' }));

@@ -1643,6 +1643,8 @@ export function staleClaims(root, { since } = {}) {
 
 const RECORD_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const sha256 = (data) => `sha256:${createHash('sha256').update(data).digest('hex')}`;
+const withLineFeeds = (data) => Buffer.from(data.toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
+const matchesRecordedLog = (data, recorded) => [data, withLineFeeds(data)].some((d) => sha256(d) === recorded);
 const compactStamp = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 
 function uniqueStem(dir, stem) {
@@ -1716,7 +1718,7 @@ export function checkRecordProblems(root, doc, runId) {
   else {
     const log = resolve(root, doc.log_ref);
     if (!insideRoot(root, log) || !existsSync(log)) problems.push(`log ${doc.log_ref} does not exist`);
-    else if (doc.log_sha256 !== sha256(readFileSync(log))) problems.push(`log ${doc.log_ref} changed after it was recorded`);
+    else if (!matchesRecordedLog(readFileSync(log), doc.log_sha256)) problems.push(`log ${doc.log_ref} changed after it was recorded`);
   }
   return problems;
 }
