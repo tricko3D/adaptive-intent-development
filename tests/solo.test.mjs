@@ -142,7 +142,7 @@ describe('solo-check validate', () => {
     assert.equal(r.status, 0, r.stdout + r.stderr);
   });
 
-  test('an approved spec needs a matching developer approval and stays unchanged', () => {
+  test('an approved spec needs a matching human approval and stays unchanged', () => {
     const root = baseline();
     const planned = join(root, '.features/F-001/planned.md');
     setHeader(planned, 'approved', docRevision(readFileSync(planned, 'utf8')), 'pending');
@@ -223,9 +223,9 @@ describe('solo-check validate', () => {
   test('friction rows must match the header', () => {
     const root = baseline();
     const header = readFileSync(join(repo, 'templates/friction.csv'), 'utf8').trim();
-    write(root, { '.agent-dev/friction.csv': `${header}\n2026-12-10T10:00:00Z,E1,R1,F-001,s1,lead,build,revert,D1,1,"reason, with comma",ev\n2026-12-10T10:00:00Z,E1,R1\n` });
+    write(root, { '.agent-dev/friction.csv': `${header}\n2026-12-10T10:00:00Z,E1,R1,F-001,s1,lead,build,revert,D1,1,"reason, with comma",ev,,\n2026-12-10T10:00:00Z,E1,R1\n` });
     const errs = messages(root).join('\n');
-    assert.match(errs, /expected 12 columns/);
+    assert.match(errs, new RegExp(`expected ${header.split(',').length} columns, found 3`));
     assert.doesNotMatch(errs, /duplicate event_id/);
   });
 });
@@ -253,7 +253,7 @@ ${resolution}
 `;
 
 const grantDecision = (root, target) => {
-  const r = solo(root, 'approve', '--kind', 'decision', '--target', target, '--by', 'developer', '--json');
+  const r = solo(root, 'approve', '--kind', 'decision', '--target', target, '--by', 'human', '--json');
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout).id;
 };
@@ -276,7 +276,7 @@ describe('issue tracker and domain context', () => {
     write(root, {
       '.agent-dev/issues/I-0001-export-header.md': ISSUE('I-0001'),
       '.agent-dev/issues/I-0002-export-encoding.md': ISSUE('I-0002', { status: 'blocked', blockedBy: 'I-0001' }),
-      '.agent-dev/issues/I-0003-pick-delimiter.md': ISSUE('I-0003', { status: 'resolved', type: 'decision', requirements: 'none', resolution: 'Comma, decided by the developer in abc123.', approval: decided }),
+      '.agent-dev/issues/I-0003-pick-delimiter.md': ISSUE('I-0003', { status: 'resolved', type: 'decision', requirements: 'none', resolution: 'Comma, decided by the human in abc123.', approval: decided }),
       '.agent-dev/issues/I-0004-harness-retry.md': ISSUE('I-0004', { type: 'harness', feature: 'none', requirements: 'none' }),
     });
     assert.deepEqual(messages(root), []);
@@ -364,7 +364,7 @@ describe('issue tracker and domain context', () => {
     assert.match(ws, /I-0002: every blocker is closed/);
   });
 
-  test('closing as wontfix, or settling a decision, cites a developer decision approval for that issue', () => {
+  test('closing as wontfix, or settling a decision, cites a human decision approval for that issue', () => {
     const root = localTracker();
     write(root, {
       '.agent-dev/issues/I-0001-a.md': ISSUE('I-0001', { status: 'wontfix', resolution: 'Not worth it.' }),
@@ -372,8 +372,8 @@ describe('issue tracker and domain context', () => {
       '.agent-dev/issues/I-0003-c.md': ISSUE('I-0003', { status: 'resolved', resolution: 'Fixed in abc123.' }),
     });
     let errs = messages(root).join('\n');
-    assert.match(errs, /I-0001: a wontfix issue is a developer decision and must cite exactly one approval record \(kind decision, target I-0001\)/);
-    assert.match(errs, /I-0002: a resolved decision issue is a developer decision and must cite/);
+    assert.match(errs, /I-0001: a wontfix issue is a human decision and must cite exactly one approval record \(kind decision, target I-0001\)/);
+    assert.match(errs, /I-0002: a resolved decision issue is a human decision and must cite/);
     assert.doesNotMatch(errs, /I-0003/);
 
     const forOther = grantDecision(root, 'I-0002');
@@ -428,14 +428,14 @@ describe('issue tracker and domain context', () => {
     assert.deepEqual(messages(root), []);
 
     write(root, {
-      '.agent-dev/runs/R1/plan.yaml': plan('accepted'),
+      '.agent-dev/runs/R1/plan.yaml': plan('verified'),
       '.agent-dev/issues/I-0001-export-header.md': ISSUE('I-0001', { status: 'resolved', resolution: 'Header restored in abc123.' }),
     });
     assert.deepEqual(messages(root), []);
   });
 });
 
-const GITHUB_TRACKER = '# Issue tracker: GitHub\n\nTracker: github\nRepository: acme/shop\nFiling: autonomous\nTemplate version: 2\n';
+const GITHUB_TRACKER = `# Issue tracker: GitHub\n\nTracker: github\nRepository: acme/shop\nFiling: autonomous\nTemplate version: ${TRACKER_TEMPLATE_VERSION}\n`;
 const ghIssue = (overrides) => ({
   number: 7, title: 'Export drops the header row', state: 'OPEN', stateReason: '', labels: [{ name: 'solo:defect' }, { name: 'priority' }],
   assignees: [], comments: [], url: 'https://github.com/acme/shop/issues/7', blockedBy: { nodes: [], totalCount: 0 }, parent: null,
@@ -505,7 +505,7 @@ No header row.
     assert.equal(header(1, 'Blocked by'), '#2');
     assert.match(mirror(root, 3), /## Resolution\nFixed in abc123\.\n$/);
     assert.match(mirror(root, 3), /### 2026-12-11T09:00:00Z dev\nLooking\./);
-    assert.match(messages(root).join('\n'), /#4: a wontfix issue is a developer decision and must cite exactly one approval record \(kind decision, target #4\)/);
+    assert.match(messages(root).join('\n'), /#4: a wontfix issue is a human decision and must cite exactly one approval record \(kind decision, target #4\)/);
   });
 
   test('mirrored issues are checked against the feature map; unknown references are reported', () => {
@@ -653,7 +653,7 @@ describe('feature issues', () => {
       const root = linkedFeatureIssue(FEATURE_ISSUE('I-0001').replace('\n## Feature records', `${extra}\n## Feature records`));
       assert.match(messages(root).join('\n'), /I-0001: a feature issue describes the feature and holds no verification state/, name);
     }
-    const root = linkedFeatureIssue(FEATURE_ISSUE('I-0001').replace('## Comments\n', '## Comments\n\n2026-12-10 developer: still to do\n- [ ] announce it\n'));
+    const root = linkedFeatureIssue(FEATURE_ISSUE('I-0001').replace('## Comments\n', '## Comments\n\n2026-12-10 human: still to do\n- [ ] announce it\n'));
     assert.deepEqual(messages(root), []);
   });
 
@@ -687,9 +687,9 @@ describe('feature issues', () => {
     assert.match(errs[0], /planned.md: Issues cites feature issue I-0001; the Issues line lists the issues this feature resolves/);
   });
 
-  test('a feature issue closes only when the developer says the feature has shipped', () => {
+  test('a feature issue closes only when the human says the feature has shipped', () => {
     const root = linkedFeatureIssue(FEATURE_ISSUE('I-0001', { status: 'resolved', resolution: 'Shipped in v1.4 (abc123).' }));
-    assert.match(messages(root).join('\n'), /I-0001: a shipped feature issue is a developer decision and must cite exactly one approval record \(kind decision, target I-0001\)/);
+    assert.match(messages(root).join('\n'), /I-0001: a shipped feature issue is a human decision; it cites an acceptance of F-001 that covers ship, or it must cite exactly one approval record \(kind decision, target I-0001\)/);
     const shipped = grantDecision(root, 'I-0001');
     write(root, { '.agent-dev/issues/I-0001-export-data.md': FEATURE_ISSUE('I-0001', { status: 'resolved', resolution: 'Shipped in v1.4 (abc123).', approval: shipped }) });
     assert.deepEqual(messages(root), []);
@@ -822,6 +822,7 @@ describe('Claude Code settings for the sandbox', () => {
     assert.ok(printed.sandbox.excludedCommands.includes('gh issue create *'));
     assert.ok(printed.sandbox.excludedCommands.includes('node /Users/someone/solo-check.mjs sync-issues'));
     assert.equal(printed.sandbox.network.allowLocalBinding, true);
+    assert.ok(printed.sandbox.excludedCommands.includes('solo sync-issues *'));
     assert.match(r.stderr, /replaces sandbox.enabled: false -> true/);
     assert.equal(readFileSync(join(root, '.claude/settings.json'), 'utf8'), before);
 
@@ -880,13 +881,13 @@ describe('solo-check metrics', () => {
     const header = readFileSync(join(repo, 'templates/friction.csv'), 'utf8').trim();
     write(root, {
       '.agent-dev/friction.csv': `${header}\n2026-12-10T10:00:00Z,E1,R1,F-001,s1,lead,build,revert,D1,1,r,ev\n2026-12-10T11:00:00Z,E2,R1,F-001,s1,lead,build,retry,D1,2,r,ev\n`,
-      '.agent-dev/runs/R1/metrics.json': JSON.stringify({ accepted_slices: 2, attempted_slices: 3, reverts: 1, human_interventions: 0, avoidable_interventions: 0, total_cost: 4, cost_currency: 'USD' }),
+      '.agent-dev/runs/R1/metrics.json': JSON.stringify({ accepted_slices: 2, attempted_slices: 3, reverts: 1, total_cost: 4, cost_currency: 'USD' }),
     });
     const m = JSON.parse(cli(root, 'metrics', '--json').stdout);
     const rate = (label) => m.rates.find((x) => x.label === label);
     assert.equal(rate('reverts per accepted slice').value, 0.5);
     assert.equal(rate('cost per accepted slice (USD)').value, 2);
-    assert.equal(rate('avoidable share of interventions').value, null);
+    assert.equal(rate('avoidable share of human interventions').value, null);
     assert.equal(m.friction_events_by_type.revert, 1);
   });
 });
@@ -983,7 +984,7 @@ describe('solo CLI', () => {
       assert.equal(a.status, b.status, args.join(' '));
       assert.equal(a.stdout, b.stdout, args.join(' '));
     }
-    const skillCopy = join(repo, 'skills', 'build', 'scripts', 'solo-check.mjs');
+    const skillCopy = join(repo, 'skills', 'developer', 'scripts', 'solo-check.mjs');
     const c = spawnSync(process.execPath, [skillCopy, 'hash', '.features/F-001/planned.md'], { cwd: root, encoding: 'utf8' });
     assert.equal(c.stdout, cli(root, 'hash', '.features/F-001/planned.md').stdout);
   });
@@ -1009,14 +1010,14 @@ describe('approval inspection and validation', () => {
     return { code: r.status, ...JSON.parse(r.stdout) };
   };
   const approve = (root, ...args) => {
-    const r = solo(root, 'approve', ...args, '--by', 'developer', '--json');
+    const r = solo(root, 'approve', ...args, '--by', 'human', '--json');
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout);
   };
   const ledger = (root) => join(root, '.agent-dev/approvals.jsonl');
   const LEGACY_PFS = (revision) => JSON.stringify({ id: 'A-20261201T090000Z-ab12', kind: 'pfs', target: 'F-001', revision, scope: null, decided_by: 'Dev', timestamp: '2026-12-01T09:00:00.000Z', expires_at: null, uses: null });
 
-  test('a valid developer approval is discovered without being told its ID', () => {
+  test('a valid human approval is discovered without being told its ID', () => {
     const root = baseline();
     const planned = join(root, '.features/F-001/planned.md');
     const recorded = approve(root, '--kind', 'pfs', '--target', 'F-001');
@@ -1179,7 +1180,7 @@ describe('Claude Code hook', () => {
 
   test('read-only commands that name the ledger run untouched', () => {
     const root = baseline();
-    const record = solo(root, 'approve', '--kind', 'decision', '--target', 'D-1', '--by', 'developer').status;
+    const record = solo(root, 'approve', '--kind', 'decision', '--target', 'D-1', '--by', 'human').status;
     assert.equal(record, 0);
     const reads = [
       'cat docs/vision.md .features/index.md .features/F-001/planned.md .agent-dev/approvals.jsonl; git log --oneline | head',
@@ -1206,7 +1207,7 @@ describe('Claude Code hook', () => {
     const root = baseline();
     const file = join(root, '.agent-dev/approvals.jsonl');
     const uses = join(root, '.agent-dev/approval-uses.jsonl');
-    assert.equal(solo(root, 'approve', '--kind', 'decision', '--target', 'D-1', '--by', 'developer', '--uses', '1').status, 0);
+    assert.equal(solo(root, 'approve', '--kind', 'decision', '--target', 'D-1', '--by', 'human', '--uses', '1').status, 0);
     const genuine = readFileSync(file, 'utf8');
     const id = JSON.parse(genuine).id;
     const consumed = JSON.stringify({ approval_id: id, target: 'D-1', timestamp: '2026-12-10T10:00:00Z' }) + '\n';
@@ -1235,7 +1236,7 @@ describe('Claude Code hook', () => {
 
   test('appending uses only consumes approvals, so it is kept', () => {
     const root = baseline();
-    assert.equal(solo(root, 'approve', '--kind', 'decision', '--target', 'D-1', '--by', 'developer').status, 0);
+    assert.equal(solo(root, 'approve', '--kind', 'decision', '--target', 'D-1', '--by', 'human').status, 0);
     const id = JSON.parse(readFileSync(join(root, '.agent-dev/approvals.jsonl'), 'utf8')).id;
     const line = JSON.stringify({ approval_id: id, target: 'D-1', timestamp: '2026-12-10T10:00:00Z' }) + '\n';
     const { post } = bashRound(root, 'use', 'true', () => appendFileSync(join(root, '.agent-dev/approval-uses.jsonl'), line));
@@ -1255,7 +1256,7 @@ describe('Claude Code hook', () => {
     const run = (command) => hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_input: { command } });
     const denied = run('./tools/seed --rows 3');
     assert.equal(denied.status, 2);
-    assert.match(denied.stderr, /requires a developer approval for each invocation \(approval status: missing\)/);
+    assert.match(denied.stderr, /requires a human approval for each invocation \(approval status: missing\)/);
     assert.equal(run('./tools/seeder --rows 3').status, 0, 'a different command is not the tool');
 
     assert.equal(cli(root, 'approve', '--kind', 'interop-invocation', '--target', 'seed-data', '--by', 'tester').status, 0);
@@ -1346,6 +1347,657 @@ describe('Claude Code hook', () => {
   });
 });
 
+const gitIn = (root, ...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' });
+const NODE_EXIT = (code) => [process.execPath, '-e', `console.log("ran"); console.error("diag"); process.exit(${code})`];
+const recordCheck = (root, check, code, ...extra) => solo(root, 'record', '--run', 'R1', '--check', check, ...extra, '--json', '--', ...NODE_EXIT(code));
+
+describe('solo record: evidence captured by the runtime', () => {
+  test('records the command, exit code, output, revision and environment, and appends a run event', () => {
+    const root = baseline();
+    gitIn(root, 'init', '-q');
+    write(root, { 'src/export.js': 'v1\n' });
+    gitIn(root, 'add', '-A'); gitIn(root, 'commit', '-qm', 'one');
+    const head = gitIn(root, 'rev-parse', 'HEAD').trim();
+
+    const r = recordCheck(root, 'unit', 0, '--requirements', 'F-001.R1', '--slice', 's1');
+    assert.equal(r.status, 0, r.stderr);
+    const rec = JSON.parse(r.stdout);
+    assert.match(rec.file, /^\.agent-dev\/evidence\/R1\/unit-\d{8}T\d{6}Z\.check\.json$/);
+    assert.equal(rec.status, 'passed');
+    assert.equal(rec.exit_code, 0);
+    assert.equal(rec.revision, head);
+    assert.equal(rec.dirty, false, 'SoloFactory records do not make the product tree dirty');
+    assert.deepEqual(rec.requirement_refs, ['F-001.R1']);
+    assert.equal(rec.environment.node, process.versions.node);
+    const log = readFileSync(join(root, rec.log_ref), 'utf8');
+    assert.match(log, /ran/);
+    assert.match(log, /diag/);
+    const events = readFileSync(join(root, '.agent-dev/runs/R1/events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(events.at(-1).event_type, 'check-result');
+    assert.deepEqual(events.at(-1).evidence_refs, [rec.file, rec.log_ref]);
+    assert.deepEqual(messages(root), []);
+
+    write(root, { 'src/export.js': 'v2\n' });
+    const failing = recordCheck(root, 'unit', 3);
+    assert.equal(failing.status, 3, 'exits with the command\'s exit code');
+    const failed = JSON.parse(failing.stdout);
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.dirty, true);
+    assert.match(failed.dirty_diff_hash, /^sha256:[0-9a-f]{16}$/);
+    assert.notEqual(failed.file, rec.file, 'every attempt is kept');
+  });
+
+  test('a check record cannot be edited into a pass, and its log cannot change', () => {
+    const root = baseline();
+    const rec = JSON.parse(recordCheck(root, 'unit', 1).stdout);
+    assert.deepEqual(messages(root), []);
+    const file = join(root, rec.file);
+    const stored = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...stored, status: 'passed' }));
+    appendFileSync(join(root, rec.log_ref), 'all good\n');
+    const errs = messages(root).join('\n');
+    assert.match(errs, /status passed contradicts the recorded exit code/);
+    assert.match(errs, /changed after it was recorded/);
+  });
+
+  test('a verified claim or slice cannot cite a failed check, or a check from another revision', () => {
+    const root = baseline();
+    gitIn(root, 'init', '-q');
+    gitIn(root, 'add', '-A'); gitIn(root, 'commit', '-qm', 'one');
+    const first = gitIn(root, 'rev-parse', 'HEAD').trim();
+    const failed = JSON.parse(recordCheck(root, 'unit', 1).stdout).file;
+    const passed = JSON.parse(recordCheck(root, 'unit', 0).stdout).file;
+    const claim = (evidence, rev = first) => write(root, { '.features/F-001/verified.md': VERIFIED(`| F-001.R1 | File > Export | ok | verified | ${rev} | ${evidence} |`, 'verified', '| src/ | code |') });
+
+    claim(failed);
+    assert.match(messages(root).join('\n'), /F-001\.R1: evidence cites .*unit-.*\.check\.json, a check that failed/);
+    claim(passed);
+    assert.deepEqual(messages(root), []);
+    claim(`[check](../../${passed})`);
+    assert.deepEqual(messages(root), [], 'a Markdown link relative to the VFS works too');
+
+    write(root, { 'src/a.js': 'a\n' });
+    gitIn(root, 'add', '-A'); gitIn(root, 'commit', '-qm', 'two');
+    claim(passed, gitIn(root, 'rev-parse', 'HEAD').trim());
+    assert.match(messages(root).join('\n'), /ran at [0-9a-f]{40}, not at the tested revision/);
+
+    write(root, {
+      '.features/F-001/verified.md': VERIFIED('| F-001.R1 | File > Export | - | unverified | - | - |'),
+      '.agent-dev/runs/R1/plan.yaml': `run_id: R1\nmode: full\nstatus: running\nslices:\n  - id: s1\n    status: verified\n    requirement_refs: [F-001.R1]\n    evidence_refs: [${failed}]\n`,
+    });
+    assert.match(messages(root).join('\n'), /slice s1: evidence cites .*, a check that failed/);
+  });
+
+  test('usage errors exit 2 before anything runs', () => {
+    const root = baseline();
+    for (const [args, expected] of [
+      [['record', '--check', 'x', '--', 'true'], /--run is required/],
+      [['record', '--run', 'R1', '--check', 'x'], /give the command to run after "--"/],
+      [['record', '--run', '../R1', '--check', 'x', '--', 'true'], /--run must be a run ID/],
+      [['validate', '--', 'true'], /validate does not run a command/],
+    ]) {
+      const r = solo(root, ...args);
+      assert.equal(r.status, 2, args.join(' '));
+      assert.match(r.stderr, expected);
+    }
+    assert.equal(existsSync(join(root, '.agent-dev/evidence')), false);
+  });
+});
+
+const STRATEGY = (rows, prerequisites = '') => `# Verification strategy: F-001
+
+Planned revision: pending
+Status: draft
+Revision: pending
+Approval: pending
+
+## Coverage and proof
+| Requirement ID | Seam and entrypoint | Setup | Action | Independent expected result | Evidence | Required? | Proof |
+|---|---|---|---|---|---|---|---|
+${rows}
+
+## Environmental prerequisites
+| Prerequisite | Needed for | Provision | Issue |
+|---|---|---|---|
+${prerequisites}
+`;
+const TWO_REQUIREMENTS = `# Planned Feature Spec: F-001 Export
+
+Status: draft
+Revision: pending
+Approval: pending
+Issues: none
+
+## Behaviour
+| Requirement ID | Expected observable behaviour | Acceptance condition |
+|---|---|---|
+| F-001.R1 | Export a CSV | The file has a header row |
+| F-001.R2 | The export dialog reads well | The human finds the wording clear |
+`;
+
+describe('verification strategy: proof modes and environmental prerequisites', () => {
+  test('proof modes and provisions are closed sets, and an unavailable prerequisite cites its gap issue', () => {
+    const root = localTracker();
+    write(root, {
+      '.features/F-001/verification.md': STRATEGY('| F-001.R1 | export() | - | export | header | check | yes | manual |',
+        '| Staging account | F-001.R1 | someday | none |\n| Printer | F-001.R1 | unavailable | none |\n| Port 5173 | F-001.R1 | agent-builds | I-0404 |'),
+    });
+    const errs = messages(root).join('\n');
+    assert.match(errs, /Proof must be one of automated, agent, human-judgment/);
+    assert.match(errs, /Staging account: Provision must be one of exists, agent-builds, access-request, unavailable/);
+    assert.match(errs, /Printer: an unavailable prerequisite cites the gap issue/);
+    assert.match(errs, /Port 5173: Issue cites I-0404, which has no file/);
+
+    write(root, {
+      '.features/F-001/verification.md': STRATEGY('| F-001.R1 | export() | - | export | header | check | yes | automated |', '| Staging account | F-001.R1 | access-request | none |'),
+    });
+    assert.deepEqual(messages(root), []);
+  });
+});
+
+describe('human friction', () => {
+  const header = () => readFileSync(join(repo, 'templates/friction.csv'), 'utf8').trim();
+  const row = (id, type, { seconds = '', limitation = '', evidence = '', ts = '2026-12-10T10:00:00Z' } = {}) => `${ts},${id},R1,F-001,s1,lead,build,${type},,,why,${evidence},${seconds},${limitation}`;
+
+  test('friction rows carry human time and limitation IDs that the event types need', () => {
+    const root = baseline();
+    write(root, { '.agent-dev/friction.csv': [header(), row('E1', 'human-mechanical', { seconds: 'soon' }), row('E2', 'environment-limitation'), row('E3', 'friction-resolved', { limitation: 'L1' })].join('\n') + '\n' });
+    const errs = messages(root).join('\n');
+    assert.match(errs, /human_seconds must be empty \(unknown\) or a non-negative number/);
+    assert.match(errs, /environment-limitation needs a limitation_id/);
+    assert.match(errs, /friction-resolved needs the evidence_ref/);
+  });
+
+  test('a friction log with the earlier header stays valid, with a warning to add the new columns', () => {
+    const root = baseline();
+    write(root, { '.agent-dev/friction.csv': `${header().split(',').slice(0, 12).join(',')}\n2026-12-10T10:00:00Z,E1,R1,F-001,s1,lead,build,revert,D1,1,r,ev\n` });
+    const res = validateProject(root);
+    assert.deepEqual(res.errors, []);
+    assert.match(res.warnings.map((w) => w.message).join('\n'), /add the human_seconds and limitation_id columns/);
+    const m = JSON.parse(cli(root, 'metrics', '--json').stdout);
+    assert.equal(m.friction_events_by_type.revert, 1);
+    assert.equal(m.human.attention_seconds, null);
+  });
+
+  test('metrics count approvals from the ledger, interventions and attention from the log, and recurring unresolved limitations', () => {
+    const root = baseline();
+    for (const target of ['D-1', 'D-2']) assert.equal(solo(root, 'approve', '--kind', 'decision', '--target', target, '--by', 'dev').status, 0);
+    write(root, {
+      '.agent-dev/friction.csv': [header(),
+        row('E1', 'human-decision', { seconds: '120' }),
+        row('E2', 'human-mechanical', { seconds: '300' }),
+        row('E3', 'human-avoidable'),
+        row('E4', 'environment-limitation', { limitation: 'port-in-use', ts: '2026-12-10T10:00:00Z' }),
+        row('E5', 'environment-limitation', { limitation: 'port-in-use', ts: '2026-12-11T10:00:00Z' }),
+        row('E6', 'environment-limitation', { limitation: 'gh-login', ts: '2026-12-10T10:00:00Z' }),
+        row('E7', 'environment-limitation', { limitation: 'gh-login', ts: '2026-12-10T11:00:00Z' }),
+        row('E8', 'friction-resolved', { limitation: 'gh-login', evidence: 'ev', ts: '2026-12-10T12:00:00Z' }),
+        row('E9', 'capability-request', { limitation: 'gh-login' }),
+      ].join('\n') + '\n',
+      '.agent-dev/runs/R1/metrics.json': JSON.stringify({ accepted_slices: 2, attempted_slices: 2 }),
+    });
+    assert.deepEqual(messages(root), []);
+    const m = JSON.parse(cli(root, 'metrics', '--json').stdout);
+    const rate = (label) => m.rates.find((x) => x.label === label);
+    assert.equal(m.human.approvals, 2);
+    assert.deepEqual(m.human.events_by_type, { 'human-decision': 1, 'human-avoidable': 1, 'human-mechanical': 1 });
+    assert.equal(m.human.attention_seconds, 420);
+    assert.equal(m.human.events_without_attention_time, 1);
+    assert.deepEqual(rate('human interventions per accepted slice'), { label: 'human interventions per accepted slice', numerator: 5, denominator: 2, value: 2.5 });
+    assert.equal(rate('avoidable share of human interventions').value, 2 / 5);
+    assert.equal(rate('human attention seconds per accepted slice').value, 210);
+    assert.deepEqual(m.human.recurring_unresolved_limitations, ['port-in-use']);
+    assert.equal(m.human.capability_requests, 1);
+    const text = cli(root, 'metrics').stdout;
+    assert.match(text, /recurring unresolved limitations: port-in-use/);
+  });
+});
+
+describe('acceptance', () => {
+  const approveJson = (root, ...args) => {
+    const r = solo(root, 'approve', ...args, '--by', 'human', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const report = (root, feature = 'F-001') => {
+    const r = solo(root, 'acceptance', '--feature', feature, '--json');
+    return { code: r.status, ...JSON.parse(r.stdout).features[0] };
+  };
+  const approveSpec = (root, kind, file) => {
+    const rec = approveJson(root, '--kind', kind, '--target', 'F-001');
+    setHeader(join(root, file), 'approved', rec.revision, rec.id);
+  };
+  const plan = (status, extra = '') => `run_id: R1\nmode: full\nstatus: completed\nslices:\n  - id: s1\n    status: ${status}\n    requirement_refs: [F-001.R1, F-001.R2]\n    evidence_refs: [EVIDENCE]\n${extra}`;
+
+  function builtFeature() {
+    const root = localTracker();
+    gitIn(root, 'init', '-q');
+    write(root, {
+      'src/export.js': 'v1\n',
+      '.features/F-001/planned.md': TWO_REQUIREMENTS,
+      '.features/F-001/verification.md': STRATEGY(
+        '| F-001.R1 | export() | - | export | header row | check | yes | automated |\n| F-001.R2 | dialog | - | read | clear wording | look | yes | human-judgment |'),
+      '.agent-dev/issues/I-0001-export-data.md': FEATURE_ISSUE('I-0001'),
+    });
+    withFeatureIssues(root, { 'F-001': 'I-0001' });
+    approveSpec(root, 'pfs', '.features/F-001/planned.md');
+    approveSpec(root, 'strategy', '.features/F-001/verification.md');
+    gitIn(root, 'add', '-A'); gitIn(root, 'commit', '-qm', 'built');
+    const rev = gitIn(root, 'rev-parse', 'HEAD').trim();
+    const check = JSON.parse(recordCheck(root, 'export', 0, '--requirements', 'F-001.R1').stdout).file;
+    return { root, rev, check };
+  }
+
+  test('objective work comes first; then only the human\'s decisions; then what the acceptance covers', () => {
+    const { root, rev, check } = builtFeature();
+    write(root, { '.agent-dev/runs/R1/plan.yaml': plan('in-progress').replace('EVIDENCE', check) });
+    let f = report(root);
+    assert.equal(f.code, 1);
+    assert.equal(f.phase, 'objective-work');
+    assert.deepEqual(f.agent_work.map((w) => w.type).sort(), ['requirement', 'slice']);
+    assert.deepEqual(f.human_decisions, [], 'the human is not asked anything while agents still have objective work');
+    assert.deepEqual(f.requirements.map((r) => [r.id, r.state]), [['F-001.R1', 'outstanding'], ['F-001.R2', 'judgment']]);
+
+    write(root, {
+      '.features/F-001/verified.md': VERIFIED(`| F-001.R1 | File > Export | header row | verified | ${rev} | ${check} |`, 'partial', '| src/export.js | handler |'),
+      '.agent-dev/runs/R1/plan.yaml': plan('verified').replace('EVIDENCE', check),
+    });
+    f = report(root);
+    assert.equal(f.code, 0, JSON.stringify(f.agent_work));
+    assert.equal(f.phase, 'awaiting-human');
+    assert.deepEqual(f.human_decisions.map((d) => d.type), ['judgment', 'acceptance']);
+    assert.match(f.human_decisions[1].command, /^solo approve --kind acceptance --target F-001 --covers merge,ship/);
+
+    write(root, { '.agent-dev/runs/R1/plan.yaml': plan('accepted').replace('EVIDENCE', check) });
+    assert.match(messages(root).join('\n'), /slice s1: accepted needs the human's acceptance of F-001 on acceptance_ref/);
+    write(root, { '.agent-dev/runs/R1/plan.yaml': plan('verified').replace('EVIDENCE', check) });
+
+    const accepted = approveJson(root, '--kind', 'acceptance', '--target', 'F-001', '--covers', 'merge,ship', '--scope', 'export and dialog');
+    assert.equal(accepted.revision, rev, 'acceptance records the accepted commit');
+    assert.deepEqual(accepted.covers, ['merge', 'ship']);
+    f = report(root);
+    assert.equal(f.phase, 'reconcile');
+    assert.equal(f.acceptance.matches_head, true);
+    assert.deepEqual(f.reconciliation.map((x) => x.type), ['slice', 'ship']);
+
+    write(root, {
+      '.agent-dev/runs/R1/plan.yaml': plan('accepted', `    acceptance_ref: ${accepted.id}\n`).replace('EVIDENCE', check),
+      '.agent-dev/issues/I-0001-export-data.md': FEATURE_ISSUE('I-0001', { status: 'resolved', approval: accepted.id, resolution: `Shipped at ${rev}.` }),
+    });
+    assert.deepEqual(messages(root), []);
+    f = report(root);
+    assert.equal(f.phase, 'done');
+    const text = solo(root, 'acceptance', '--feature', 'F-001').stdout;
+    assert.match(text, /^F-001: done$/m);
+    assert.match(text, new RegExp(`accepted: ${accepted.id} at ${rev}, covers merge, ship`));
+  });
+
+  test('stale claims, open defects and unverified requirements block acceptance; access requests are surfaced at once', () => {
+    const { root, rev, check } = builtFeature();
+    write(root, {
+      '.features/F-001/verification.md': readFileSync(join(root, '.features/F-001/verification.md'), 'utf8'),
+      '.features/F-001/verified.md': VERIFIED(`| F-001.R1 | File > Export | header row | verified | ${rev} | ${check} |`, 'partial', '| src/export.js | handler |'),
+      '.agent-dev/issues/I-0002-header.md': ISSUE('I-0002'),
+    });
+    let f = report(root);
+    assert.deepEqual(f.agent_work.map((w) => w.type), ['issue'], 'a defect whose requirement is verified again is reconciled by agents');
+
+    write(root, { 'src/export.js': 'v2\n' });
+    f = report(root);
+    assert.equal(f.phase, 'objective-work');
+    assert.match(f.agent_work.map((w) => w.message).join('\n'), /F-001\.R1: stale: its sources changed after/);
+    assert.match(f.agent_work.map((w) => w.message).join('\n'), /defect I-0002 is open on F-001\.R1; repair it/);
+
+    const strategyFile = join(root, '.features/F-001/verification.md');
+    writeFileSync(strategyFile, readFileSync(strategyFile, 'utf8').replace(/\| Provision \| Issue \|\n\|---\|---\|---\|---\|\n/, '$&| Staging login | F-001.R1 | access-request | none |\n'));
+    f = report(root);
+    assert.ok(f.agent_work.some((w) => w.type === 'spec'), 'editing an approved strategy invalidates it');
+    assert.deepEqual(f.human_decisions.map((d) => d.type), ['access']);
+  });
+
+  test('one decision may cover several targets, and covers is checked', () => {
+    const root = localTracker();
+    write(root, {
+      '.agent-dev/issues/I-0003-a.md': ISSUE('I-0003', { type: 'decision' }),
+      '.agent-dev/issues/I-0004-b.md': ISSUE('I-0004', { type: 'decision' }),
+    });
+    const records = approveJson(root, '--kind', 'decision', '--target', 'I-0003,I-0004', '--scope', 'keep CSV only');
+    assert.deepEqual(records.map((r) => r.target), ['I-0003', 'I-0004']);
+    assert.notEqual(records[0].id, records[1].id);
+    assert.deepEqual(Object.keys(records[0]), ['id', 'kind', 'target', 'revision', 'scope', 'decided_by', 'timestamp', 'expires_at', 'uses'], 'other kinds keep their record format');
+
+    for (const [args, expected] of [
+      [['--kind', 'decision', '--target', 'I-0003', '--covers', 'merge'], /--covers applies only to --kind acceptance/],
+      [['--kind', 'acceptance', '--target', 'F-001', '--covers', 'deploy', '--revision', 'abc1234'], /--covers takes merge, ship/],
+      [['--kind', 'pfs', '--target', 'F-001,F-002', '--revision', 'x'], /--revision applies to one target/],
+    ]) {
+      const r = solo(root, 'approve', ...args, '--by', 'dev');
+      assert.equal(r.status, 2, args.join(' '));
+      assert.match(r.stderr, expected);
+    }
+    assert.equal(solo(root, 'approve', '--kind', 'acceptance', '--target', 'F-001', '--by', 'dev').status, 3, 'no git revision to accept');
+
+    const plain = approveJson(root, '--kind', 'acceptance', '--target', 'F-001', '--revision', 'abc1234def');
+    assert.deepEqual(plain.covers, null);
+    const status = (...args) => solo(root, 'approval-status', '--kind', 'acceptance', '--target', 'F-001', ...args, '--json');
+    assert.equal(status().status, 0);
+    const notCovered = status('--covers', 'merge');
+    assert.equal(notCovered.status, 1);
+    assert.equal(JSON.parse(notCovered.stdout).status, 'not-covered');
+    approveJson(root, '--kind', 'acceptance', '--target', 'F-001', '--revision', 'abc1234def', '--covers', 'merge');
+    assert.equal(status('--covers', 'merge').status, 0);
+    assert.equal(status('--covers', 'merge', '--revision', 'fff9999').status, 1, 'merge covers only the accepted revision');
+  });
+
+  test('an acceptance that does not cover ship cannot close a feature issue', () => {
+    const root = localTracker();
+    write(root, { '.agent-dev/issues/I-0001-export-data.md': FEATURE_ISSUE('I-0001') });
+    withFeatureIssues(root, { 'F-001': 'I-0001' });
+    const merged = approveJson(root, '--kind', 'acceptance', '--target', 'F-001', '--revision', 'abc1234def', '--covers', 'merge');
+    write(root, { '.agent-dev/issues/I-0001-export-data.md': FEATURE_ISSUE('I-0001', { status: 'resolved', approval: merged.id, resolution: 'Shipped.' }) });
+    assert.match(messages(root).join('\n'), /I-0001: a shipped feature issue is a human decision/);
+    const shipped = approveJson(root, '--kind', 'acceptance', '--target', 'F-001', '--revision', 'abc1234def', '--covers', 'ship');
+    write(root, { '.agent-dev/issues/I-0001-export-data.md': FEATURE_ISSUE('I-0001', { status: 'resolved', approval: shipped.id, resolution: 'Shipped.' }) });
+    assert.deepEqual(messages(root), []);
+    write(root, { '.agent-dev/issues/I-0001-export-data.md': FEATURE_ISSUE('I-0001', { status: 'wontfix', approval: shipped.id, resolution: 'Dropped.' }) });
+    assert.match(messages(root).join('\n'), /I-0001: a wontfix issue is a human decision/, 'abandoning a feature still needs a decision for the issue');
+  });
+
+  test('unknown features and missing arguments are reported', () => {
+    const root = baseline();
+    assert.equal(solo(root, 'acceptance').status, 2);
+    const r = solo(root, 'acceptance', '--feature', 'F-404');
+    assert.equal(r.status, 3);
+    assert.match(r.stderr, /F-404 is not in .features\/index.md/);
+  });
+});
+
+describe('Claude Code hook keeps the GitHub mirror current', { skip: process.platform === 'win32' && 'the fake gh is a POSIX script' }, () => {
+  test('a successful gh write refreshes the mirror; a failed one, or a read, does not', () => {
+    const root = baseline();
+    write(root, { '.agent-dev/issue-tracker.md': GITHUB_TRACKER });
+    const bin = tmp();
+    const issue = ghIssue({ number: 9 });
+    writeFileSync(join(bin, 'gh'), `#!${process.execPath}\nconst a = process.argv.slice(2);\nconst label = a[a.indexOf('--label') + 1];\nprocess.stdout.write(JSON.stringify(label === 'solo:defect' ? [${JSON.stringify(issue)}] : []));\n`, { mode: 0o755 });
+    const run = (mode, command, id, event) => spawnSync(process.execPath, [HOOK, mode], {
+      input: JSON.stringify({ cwd: root, tool_name: 'Bash', tool_input: { command }, tool_use_id: id, hook_event_name: event }),
+      encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLAUDE_PROJECT_DIR: root, CLAUDE_PLUGIN_DATA: pluginData },
+    });
+    const mirror = join(root, '.agent-dev/issues/GH-9.md');
+
+    const write1 = 'gh issue create --repo acme/shop --title x --label solo:defect --body-file /tmp/b.md';
+    assert.equal(run('pre-tool-use', write1, 'w1').status, 0);
+    assert.equal(run('post-tool-use', write1, 'w1', 'PostToolUseFailure').status, 0);
+    assert.equal(existsSync(mirror), false);
+
+    assert.equal(run('pre-tool-use', 'gh issue list --repo acme/shop', 'r1').status, 0);
+    assert.equal(run('post-tool-use', 'gh issue list --repo acme/shop', 'r1', 'PostToolUse').status, 0);
+    assert.equal(existsSync(mirror), false);
+
+    assert.equal(run('pre-tool-use', write1, 'w2').status, 0);
+    const r = run('post-tool-use', write1, 'w2', 'PostToolUse');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(readFileSync(mirror, 'utf8'), /^# #9: Export drops the header row/);
+  });
+});
+
+const SPEC = (id, rows) => `# Planned Feature Spec: ${id}
+
+Status: draft
+Revision: pending
+Approval: pending
+Issues: none
+
+## Behaviour
+| Requirement ID | Expected observable behaviour | Acceptance condition |
+|---|---|---|
+${rows.map((r) => `| ${r} | does ${r} | ${r} observed |`).join('\n')}
+`;
+const COVERAGE = (rows) => STRATEGY(rows.map((r) => `| ${r} | api | - | call | ${r} result | check | yes | automated |`).join('\n'));
+const CONTRACT = (id, owner, consumers) => `# Contract ${id}: Pricing interface
+
+Status: draft
+Revision: pending
+Approval: pending
+Owner: ${owner}
+Consumers: ${consumers}
+Interface: src/contracts/pricing.ts
+
+## Purpose
+Price a cart.
+
+## Interface
+price(cart): Money
+`;
+const BACKLOG = `mission: .agent-dev/mission.md
+items:
+  - id: B-001
+    kind: contract
+    contract: C-001
+    priority: 1
+    owns: [src/contracts/**]
+  - id: B-002
+    kind: feature
+    feature: F-001
+    requirements: [F-001.R1]
+    priority: 2
+    contracts: [C-001]
+    owns: [src/cart/**]
+  - id: B-003
+    kind: feature
+    feature: F-002
+    priority: 2
+    contracts: [C-001]
+    owns: [src/pricing/**]
+  - id: B-004
+    kind: integration
+    requirements: [F-001.R2]
+    connects: [B-002, B-003]
+    priority: 3
+    owns: [src/cart/checkout/**]
+`;
+
+describe('operation: decomposition, dispatch, supervision and integration', () => {
+  const approveJson = (root, ...args) => {
+    const r = solo(root, 'approve', ...args, '--by', 'human', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const approveHeader = (root, kind, target, file, status = 'approved') => {
+    const rec = approveJson(root, '--kind', kind, '--target', target);
+    setHeader(join(root, file), status, rec.revision, rec.id);
+  };
+  const op = (root, ...args) => solo(root, 'operation', ...args, '--json');
+  const opJson = (root, ...args) => { const r = op(root, ...args); assert.ok([0, 1].includes(r.status), r.stderr); return JSON.parse(r.stdout); };
+  const statusOf = (root) => Object.fromEntries(JSON.parse(solo(root, 'backlog', '--json').stdout).items.map((i) => [i.id, i.status]));
+  const commitAll = (dir, msg) => { gitIn(dir, 'add', '-A'); gitIn(dir, 'commit', '-qm', msg); return gitIn(dir, 'rev-parse', 'HEAD').trim(); };
+
+  function project({ mergeToIntegration = 'yes', concurrency = 2 } = {}) {
+    const root = localTracker();
+    gitIn(root, 'init', '-q', '-b', 'main');
+    write(root, {
+      '.features/index.md': '# Feature map\n\n| Feature ID | User-facing capability | How users find it | Planned spec | Verified spec |\n|---|---|---|---|---|\n| F-001 | Cart | Cart page | - | - |\n| F-002 | Pricing | Prices | - | - |\n',
+      '.features/F-001/planned.md': SPEC('F-001', ['F-001.R1', 'F-001.R2']),
+      '.features/F-001/verification.md': COVERAGE(['F-001.R1', 'F-001.R2']),
+      '.features/F-002/planned.md': SPEC('F-002', ['F-002.R1']),
+      '.features/F-002/verification.md': COVERAGE(['F-002.R1']),
+      '.agent-dev/contracts/C-001.md': CONTRACT('C-001', 'B-001', 'B-002, B-003'),
+      '.agent-dev/backlog.yaml': BACKLOG,
+      '.agent-dev/mission.md': readFileSync(join(repo, 'templates/mission.md'), 'utf8')
+        .replace('| concurrency | 2 |', `| concurrency | ${concurrency} |`).replace('| merge_to_integration | no |', `| merge_to_integration | ${mergeToIntegration} |`),
+      'src/README.md': 'app\n',
+    });
+    rmSync(join(root, '.agent-dev/interop'), { recursive: true, force: true });
+    return root;
+  }
+  function approved(opts) {
+    const root = project(opts);
+    for (const f of ['F-001', 'F-002']) {
+      approveHeader(root, 'pfs', f, `.features/${f}/planned.md`);
+      approveHeader(root, 'strategy', f, `.features/${f}/verification.md`);
+    }
+    approveHeader(root, 'contract', 'C-001', '.agent-dev/contracts/C-001.md', 'agreed');
+    approveHeader(root, 'mission', 'mission', '.agent-dev/mission.md');
+    assert.deepEqual(messages(root), []);
+    commitAll(root, 'mission, backlog and approved specs');
+    return root;
+  }
+  const deliver = (root, item, feature, requirement, src) => {
+    const wt = join(root, '.agent-dev/worktrees', item);
+    write(wt, { [src]: 'implementation\n' });
+    const rev = commitAll(wt, `${item} implementation`);
+    const rec = JSON.parse(cli(wt, 'record', '--run', `R-${item}`, '--check', 'unit', '--json', '--', ...NODE_EXIT(0)).stdout);
+    write(wt, {
+      [`.features/${feature}/verified.md`]: VERIFIED(`| ${requirement} | api | ok | verified | ${rev} | ${rec.file} |`, 'partial', `| ${src} | code |`),
+      [`.agent-dev/runs/R-${item}/plan.yaml`]: `run_id: R-${item}\nmode: full\nstatus: completed\nslices:\n  - id: s1\n    status: verified\n    requirement_refs: [${requirement}]\n    evidence_refs: [${rec.file}]\n`,
+    });
+    commitAll(wt, `${item} evidence`);
+    return wt;
+  };
+
+  test('the backlog derives status from approvals, contracts and typed dependencies', () => {
+    const root = project();
+    assert.deepEqual(statusOf(root), { 'B-001': 'unrefined', 'B-002': 'unrefined', 'B-003': 'unrefined', 'B-004': 'unrefined' });
+    const st = opJson(root, 'status');
+    assert.deepEqual(st.dispatchable, [], 'nothing is dispatched before the mission is approved');
+    assert.deepEqual(st.human_decisions.map((d) => d.type), ['mission', 'contracts', 'refinement']);
+    assert.match(st.human_decisions[1].command, /solo approve --kind contract --target C-001$/);
+    assert.equal(op(root, 'assign', '--item', 'B-001').status, 1);
+
+    const root2 = approved();
+    assert.deepEqual(statusOf(root2), { 'B-001': 'ready', 'B-002': 'blocked', 'B-003': 'blocked', 'B-004': 'blocked' });
+    const waits = JSON.parse(solo(root2, 'backlog', '--json').stdout).items.find((i) => i.id === 'B-002').waiting_on;
+    assert.match(waits.join('\n'), /contract C-001 is not implemented and integrated \(B-001\)/);
+    assert.deepEqual(JSON.parse(solo(root2, 'backlog', '--json').stdout).overlaps.map((o) => o.items), [['B-002', 'B-004']], 'overlapping ownership is reported, so those items serialize');
+  });
+
+  test('one loop: contract first, features concurrently, evidence-gated release, integration, then the integration item', () => {
+    const root = approved();
+    let st = opJson(root, 'status');
+    assert.deepEqual(st.dispatchable, ['B-001']);
+
+    const w1 = opJson(root, 'assign', '--item', 'B-001');
+    assert.equal(w1.assignment.id, 'W-1');
+    assert.match(w1.brief, /Assignment W-1: contract work on backlog item B-001/);
+    assert.match(w1.brief, /SOLO-REPORT: done \| blocked \| failed/);
+    const wt1 = join(root, '.agent-dev/worktrees/B-001');
+    assert.ok(existsSync(join(wt1, '.agent-dev/backlog.yaml')), 'the worktree carries the records of its branch');
+    assert.equal(gitIn(root, 'status', '--porcelain', '--', '.agent-dev/worktrees').trim(), '', 'worktrees are excluded from the main checkout');
+    assert.equal(op(root, 'assign', '--item', 'B-002').status, 1, 'a blocked item is refused');
+    opJson(root, 'attach', '--assignment', 'W-1', '--agent', 'agent-1');
+
+    const stop = (agent, message, active = false) => hook(root, 'subagent-stop', { agent_id: agent, last_assistant_message: message, stop_hook_active: active });
+    let r = stop('agent-1', 'All finished, looks great.');
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /SOLO-REPORT/);
+    write(wt1, { 'src/contracts/pricing.ts': 'export type Money = number;\n' });
+    r = stop('agent-1', 'Implemented.\nSOLO-REPORT: done — interface and contract tests');
+    assert.equal(r.status, 2, 'done with uncommitted work is refused');
+    assert.match(r.stderr, /uncommitted product changes/);
+    commitAll(wt1, 'contract C-001');
+    assert.equal(stop('agent-1', 'SOLO-REPORT: done — interface and contract tests').status, 0);
+    assert.equal(stop('someone-else', 'no report').status, 0, 'agents outside the operation are not gated');
+    st = opJson(root, 'status');
+    assert.deepEqual(st.attention.stopped, ['W-1']);
+
+    opJson(root, 'release', '--assignment', 'W-1', '--outcome', 'completed');
+    assert.equal(statusOf(root)['B-001'], 'verified');
+    const integrated = opJson(root, 'integrate', '--item', 'B-001');
+    assert.equal(integrated.integrated, true);
+    assert.deepEqual(statusOf(root), { 'B-001': 'integrated', 'B-002': 'ready', 'B-003': 'ready', 'B-004': 'blocked' });
+
+    st = opJson(root, 'status');
+    assert.deepEqual(st.dispatchable, ['B-002', 'B-003'], 'independent features run concurrently against the contract');
+    const w2 = opJson(root, 'assign', '--item', 'B-002').assignment;
+    const w3 = opJson(root, 'assign', '--item', 'B-003').assignment;
+    assert.ok(existsSync(join(root, w2.worktree, 'src/contracts/pricing.ts')), 'features start from the integrated contract');
+    assert.equal(op(root, 'assign', '--item', 'B-004').status, 1);
+
+    r = op(root, 'release', '--assignment', w2.id, '--outcome', 'completed');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /not verified in .*F-001\.R1/, 'a release without evidence is refused');
+
+    deliver(root, 'B-002', 'F-001', 'F-001.R1', 'src/cart/cart.ts');
+    opJson(root, 'release', '--assignment', w2.id, '--outcome', 'completed', '--evidence', '.features/F-001/verified.md');
+    assert.equal(opJson(root, 'integrate', '--item', 'B-002').integrated, true);
+
+    opJson(root, 'note', '--assignment', w3.id, '--action', 'challenge', '--detail', 'no commits or check records after 70 minutes');
+    opJson(root, 'release', '--assignment', w3.id, '--outcome', 'replaced', '--reason', 'stalled after a challenge');
+    const w3b = opJson(root, 'assign', '--item', 'B-003').assignment;
+    assert.deepEqual([w3b.attempt, w3b.run_id, w3b.worktree], [2, w3.run_id, w3.worktree], 'a replacement keeps the work, run and budget');
+    deliver(root, 'B-003', 'F-002', 'F-002.R1', 'src/pricing/price.ts');
+    opJson(root, 'release', '--assignment', w3b.id, '--outcome', 'completed');
+    assert.equal(opJson(root, 'integrate', '--item', 'B-003').integrated, true);
+
+    assert.equal(statusOf(root)['B-004'], 'ready', 'the integration item becomes executable when what it connects is integrated');
+    const w4 = opJson(root, 'assign', '--item', 'B-004');
+    assert.match(w4.brief, /integration work on backlog item B-004/);
+    assert.ok(existsSync(join(root, w4.assignment.worktree, 'src/cart/cart.ts')) && existsSync(join(root, w4.assignment.worktree, 'src/pricing/price.ts')));
+
+    const m = JSON.parse(cli(root, 'metrics', '--json').stdout);
+    assert.equal(m.operation.integrations, 3);
+    assert.deepEqual(m.operation.outcomes, { completed: 3, replaced: 1 });
+    assert.equal(m.rates.find((x) => x.label === 'replacement rate of build assignments').value, 1 / 5);
+    assert.deepEqual(messages(root), []);
+  });
+
+  test('worktrees read approvals from the main ledger, and a branch that touches the ledger never integrates', () => {
+    const root = approved();
+    opJson(root, 'assign', '--item', 'B-001');
+    const wt = join(root, '.agent-dev/worktrees/B-001');
+    approveJson(root, '--kind', 'decision', '--target', 'D-9');
+    assert.equal(solo(wt, 'approval-status', '--kind', 'decision', '--target', 'D-9').status, 0, 'an approval granted after dispatch is visible');
+    appendFileSync(join(wt, '.agent-dev/approvals.jsonl'), '{"id":"A-20990101T000000Z-ffff","kind":"pfs","target":"F-001"}\n');
+    write(wt, { 'src/contracts/pricing.ts': 'x\n' });
+    commitAll(wt, 'forged approval');
+    assert.equal(solo(wt, 'validate').status, 0, 'the branch copy of the ledger is ignored');
+    const st = opJson(root, 'status');
+    assert.deepEqual(st.assignments[0].ledger_touched, ['.agent-dev/approvals.jsonl']);
+    const r = op(root, 'release', '--assignment', 'W-1', '--outcome', 'completed');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /changes the approval ledger/);
+    const blocked = hook(root, 'pre-tool-use', { tool_name: 'Write', tool_input: { file_path: join(wt, '.agent-dev/approvals.jsonl'), content: '' } });
+    assert.equal(blocked.status, 2, 'built-in tools cannot write a worktree ledger copy either');
+  });
+
+  test('capacity, ownership, attempt budgets, pause and the envelope bound dispatch', () => {
+    const root = approved({ concurrency: 1, mergeToIntegration: 'no' });
+    opJson(root, 'assign', '--item', 'B-001');
+    let r = op(root, 'assign', '--item', 'B-001', '--role', 'review');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /no capacity/);
+    for (let k = 0; k < 2; k++) {
+      opJson(root, 'release', '--assignment', `W-${k + 1}`, '--outcome', 'failed', '--reason', 'tests red');
+      opJson(root, 'assign', '--item', 'B-001');
+    }
+    opJson(root, 'release', '--assignment', 'W-3', '--outcome', 'failed', '--reason', 'tests red');
+    r = op(root, 'assign', '--item', 'B-001');
+    assert.match(r.stderr, /used all 3 attempts/);
+    assert.ok(opJson(root, 'status').human_decisions.some((d) => d.type === 'budget'));
+    opJson(root, 'pause', '--reason', 'human away');
+    assert.match(op(root, 'assign', '--item', 'B-001').stderr, /paused/);
+    opJson(root, 'resume');
+    assert.match(op(root, 'integrate', '--item', 'B-001').stderr, /merge_to_integration: no/);
+  });
+
+  test('records are validated: envelope, contracts, backlog shape and cycles, and the operation log', () => {
+    const root = project();
+    write(root, {
+      '.agent-dev/mission.md': readFileSync(join(root, '.agent-dev/mission.md'), 'utf8').replace('| concurrency | 2 |', '| concurrency | many |\n| speed | max |'),
+      '.agent-dev/contracts/C-001.md': CONTRACT('C-001', 'B-404', 'B-002').replace('Status: draft', 'Status: agreed'),
+      '.agent-dev/backlog.yaml': BACKLOG.replace('    connects: [B-002, B-003]', '    connects: [B-002]').replace('    contracts: [C-001]\n    owns: [src/cart/**]', '    contracts: [C-001]\n    blocked_by: [B-004]\n    owns: [src/cart/**]')
+        .replace('    feature: F-002', '    feature: F-404'),
+      '.agent-dev/operation/events.jsonl': '{"timestamp":"2026-12-11T10:00:00Z","event":"released","assignment":"W-9","outcome":"completed"}\n',
+    });
+    const errs = messages(root).join('\n');
+    for (const re of [/envelope setting concurrency has an invalid value "many"/, /unknown envelope setting "speed"/, /agreed contract C-001 must cite exactly one approval/,
+      /C-001: B-404 is not an item/, /B-004: an integration item connects at least two items/, /dependency cycle: .*B-002 -> B-004 -> B-002/, /B-003: feature F-404 is not in/,
+      /released names unknown assignment W-9/]) {
+      assert.match(errs, re);
+    }
+  });
+});
+
 describe('scripts/sync.mjs --check', () => {
   const sync = (root, ...args) => spawnSync(process.execPath, [join(root, 'scripts/sync.mjs'), ...args], { encoding: 'utf8' });
   const copy = () => {
@@ -1361,17 +2013,19 @@ describe('scripts/sync.mjs --check', () => {
   });
 
   const cases = [
-    ['broken link with a fragment', (r) => edit(r, 'skills/build/SKILL.md', (t) => `${t}\nSee [x](references/missing.md#a).\n`), /broken link references\/missing.md/],
-    ['name and description outside the frontmatter', (r) => edit(r, 'skills/code-review/SKILL.md', (t) => t.replace(/^---\n[\s\S]*?\n---\n/, '') + '\nname: code-review\ndescription: x\n'), /frontmatter/],
-    ['missing disable-model-invocation', (r) => edit(r, 'skills/build/SKILL.md', (t) => t.replace('disable-model-invocation: true\n', '')), /must set disable-model-invocation/],
+    ['broken link with a fragment', (r) => edit(r, 'skills/developer/SKILL.md', (t) => `${t}\nSee [x](references/missing.md#a).\n`), /broken link references\/missing.md/],
+    ['name and description outside the frontmatter', (r) => edit(r, 'skills/reviewer/SKILL.md', (t) => t.replace(/^---\n[\s\S]*?\n---\n/, '') + '\nname: reviewer\ndescription: x\n'), /frontmatter/],
+    ['missing disable-model-invocation', (r) => edit(r, 'skills/cto/SKILL.md', (t) => t.replace('disable-model-invocation: true\n', '')), /must set disable-model-invocation/],
     ['invalid template', (r) => edit(r, 'templates/run-config.yaml', (t) => `${t}\nlimits: [unclosed\n`), /templates\/run-config.yaml/],
-    ['unknown skill name', (r) => edit(r, 'skills/build/SKILL.md', (t) => `${t}\nInvoke \`nonexistent-skill\` now.\n`), /nonexistent-skill/],
+    ['role skill without its role assignment', (r) => edit(r, 'skills/tech-lead/SKILL.md', (t) => t.replace('You are a Tech Lead.', 'Coordinate the build.')), /must start, right after the frontmatter, with "You are a Tech Lead\."/],
+    ['role skill without an authority section', (r) => edit(r, 'skills/qa-lead/SKILL.md', (t) => t.replace('## Outside your authority', '## Limits')), /qa-lead: role skill lacks a "## Outside your authority" section/],
+    ['unknown skill name', (r) => edit(r, 'skills/developer/SKILL.md', (t) => `${t}\nInvoke \`nonexistent-skill\` now.\n`), /nonexistent-skill/],
     ['playbook names a missing template', (r) => edit(r, 'playbook/contract.md', (t) => `${t}\nUse \`templates/nothere.yaml\`.\n`), /names missing file templates\/nothere.yaml/],
     ['broken link in a reference file', (r) => edit(r, 'playbook/contract.md', (t) => `${t}\nSee [x](nothere.md).\n`), /references\/contract.md: broken link nothere.md/],
     ['version mismatch', (r) => edit(r, 'package.json', (t) => t.replace(/"version": "[^"]+"/, '"version": "9.9.9"')), /package.json: version 9.9.9 differs/],
     ['engines out of step', (r) => edit(r, 'package.json', (t) => t.replace(/"node": "[^"]+"/, '"node": ">=20"')), /engines.node must be/],
     ['package names a missing file', (r) => edit(r, 'package.json', (t) => t.replace('"bin/solo.mjs"', '"bin/missing.mjs"')), /package.json names missing file bin\/missing.mjs/],
-    ['hand-edited copy', (r) => edit(r, 'skills/build/scripts/solo-check.mjs', (t) => `${t}\n// tamper\n`), /stale skills\/build\/scripts\/solo-check.mjs/],
+    ['hand-edited copy', (r) => edit(r, 'skills/developer/scripts/solo-check.mjs', (t) => `${t}\n// tamper\n`), /stale skills\/developer\/scripts\/solo-check.mjs/],
   ];
   for (const [name, breakIt, expected] of cases) {
     test(`catches: ${name}`, () => {

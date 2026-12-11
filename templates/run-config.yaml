@@ -1,4 +1,4 @@
-# Provisional starting defaults; set approved to true only after developer approval.
+# Provisional starting defaults; set approved to true only after human approval.
 # Numerical values are not measured universal recommendations. Null is not unlimited authority.
 approved: false
 approval_ref: null # approval record ID from `solo-check approve --kind run-config --target run-config`

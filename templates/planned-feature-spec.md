@@ -23,7 +23,7 @@ Issues: <open tracker issues this feature resolves, for example I-0007 or #123, 
 | Operation or decision | Agent may decide autonomously? | Conditions or limits |
 |---|---|---|
 | Internal implementation details | Proposed yes | Within scope and standards |
-| Behaviour or scope change | Proposed no | Developer-approved amendment |
+| Behaviour or scope change | Proposed no | Human-approved amendment |
 | Feature-specific operation | Pending | |
 
 ## Bounded autonomy

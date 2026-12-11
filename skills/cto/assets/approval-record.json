@@ -1,0 +1,11 @@
+{
+  "id": "A-20261210T120000Z-0a1b",
+  "kind": "pfs",
+  "target": "F-001",
+  "revision": "sha256:0123456789abcdef",
+  "scope": null,
+  "decided_by": "Human Name",
+  "timestamp": "2026-12-10T12:00:00.000Z",
+  "expires_at": null,
+  "uses": null
+}

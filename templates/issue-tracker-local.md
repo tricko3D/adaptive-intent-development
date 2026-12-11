@@ -2,7 +2,7 @@
 
 Tracker: local
 Filing: autonomous
-Template version: 2
+Template version: 4
 
 Issues for this project live as one markdown file each in `.agent-dev/issues/`, shaped like the `issue.md` template that ships with the SoloFactory skills. `solo-check validate` checks them. A local tracker is part of the repository, so filing is always autonomous.
 
@@ -14,11 +14,11 @@ Issues for this project live as one markdown file each in `.agent-dev/issues/`, 
 - **Claim:** set `Status: in-progress` and append a comment naming the run, before any other work on it.
 - **Block:** list the blocking issue IDs on `Blocked by` and set `Status: blocked`. Give an external blocker its own issue, usually of type `decision`. An issue is startable once every issue it lists is `resolved` or `wontfix`.
 - **Split and group:** set `Parent:` to the larger issue this one is part of, such as a gap under its feature's issue. A child of a feature issue names the same `Feature`.
-- **Feature issues:** `Type: feature` issues describe a feature to its users and are linked from the feature's row in `.features/index.md` (`Feature issues` column). Never put requirement statuses, evidence or acceptance checklists in them, and never close one from a verification result. The developer decides when the feature has shipped: they record `solo-check approve --kind decision --target I-NNNN`, and you set `Approval:`, write the `## Resolution` naming the release or revision, and set `Status: resolved`.
+- **Feature issues:** `Type: feature` issues describe a feature to its users and are linked from the feature's row in `.features/index.md` (`Feature issues` column). Never put requirement statuses, evidence or acceptance checklists in them, and never close one from a verification result. The human decides when the feature has shipped: their acceptance of the feature covering `ship` (`solo-check approve --kind acceptance --target <feature ID> --covers ship`), or a decision approval for the issue, authorizes closing it; you set `Approval:` to that approval's ID, write the `## Resolution` naming the release or revision, and set `Status: resolved`.
 - **Comment:** append a dated entry under `## Comments`. Never rewrite earlier entries.
-- **Close:** write `## Resolution` with what changed, the revision and the evidence, or why it will not be done. Then set `Status: resolved` or `Status: wontfix`. Closing as wontfix, or resolving a `decision` or `feature` issue, is the developer's call: they record it with `solo-check approve --kind decision --target I-NNNN`, you find it with `solo-check approval-status --kind decision --target I-NNNN` and set `Approval:` to its ID.
+- **Close:** write `## Resolution` with what changed, the revision and the evidence, or why it will not be done. Then set `Status: resolved` or `Status: wontfix`. Closing as wontfix, or resolving a `decision` or `feature` issue, is the human's call: they record it with `solo-check approve --kind decision --target I-NNNN`, you find it with `solo-check approval-status --kind decision --target I-NNNN` and set `Approval:` to its ID.
 
-During a build, only the coordinator writes issue files. Workers report findings to it.
+During a build, only the Tech Lead writes issue files. Workers report findings to it.
 
 ## When a skill says "file an issue"
 

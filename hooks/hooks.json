@@ -1,5 +1,5 @@
 {
-  "description": "SoloFactory: keep agents from writing the developer approval ledger, require approval before gated interop tools run and record each use, block manifest edits that loosen tool authority, restore the ledger if a Bash command changes it, and validate SoloFactory records before Claude stops. Active only in projects that have .agent-dev/ or .features/.",
+  "description": "SoloFactory: keep agents from writing the human approval ledger, require approval before gated interop tools run and record each use, block manifest edits that loosen tool authority, restore the ledger if a Bash command changes it, refresh the GitHub issue mirror after each tracker write, validate SoloFactory records before Claude stops, and keep an agent the CTO dispatched from stopping until it reports and any \"done\" matches the evidence in its worktree. Active only in projects that have .agent-dev/ or .features/.",
   "hooks": {
     "PreToolUse": [
       {
@@ -45,6 +45,17 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/solo-hook.mjs\" stop",
             "timeout": 60
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/runtime/solo-hook.mjs\" subagent-stop",
+            "timeout": 120
           }
         ]
       }

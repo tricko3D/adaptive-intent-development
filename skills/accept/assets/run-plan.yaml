@@ -1,0 +1,25 @@
+run_id: null # must equal the run folder name
+mode: null # full or slice
+planned_spec_revision: null
+verification_strategy_revision: null # the strategy's Revision line
+base_revision: null
+selected_scope: []
+status: planned # planned | running | blocked | failed | capped | timed-out | completed
+run_started_at: null
+slices: []
+# Each slice inherits or explicitly overrides refined task profiles.
+# Use task-execution-profile.yaml for the per-task record and render its brief into the actual prompt.
+# Record selected model, native effort mapping, execution path, delegation/review rationale,
+# actual start/finish, elapsed time, outcome and handoff evidence.
+# Each slice: id, title, requirement_refs, depends_on, ownership, acceptance,
+# verification_commands, interop_refs, risks, status, evidence_refs, issue_refs (tracker issues the slice raised or resolves),
+# acceptance_ref (the human's acceptance approval, set only after /accept finds it in the ledger).
+# Prefer evidence_refs to .check.json records written by `solo-check record`; verified evidence must have passed.
+# A slice cannot become verified or accepted while an open defect issue covers one of its requirement_refs.
+# Slice status: planned | in-progress | blocked | failed | capped | timed-out | verified | accepted.
+# A verified or accepted slice needs evidence_refs that exist in the project; an accepted slice also needs
+# an acceptance_ref citing a usable acceptance approval for each feature its requirement_refs belong to.
+# Persist counters centrally; a new worker never resets a defect's count.
+repair_counters: {}
+doubt_counters: {}
+review_rounds: {}

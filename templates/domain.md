@@ -10,11 +10,11 @@ How the SoloFactory skills read and write this project's domain vocabulary and d
 - **Multi-context:** `GLOSSARY-MAP.md` at the repository root, which points to one `GLOSSARY.md` per bounded context. Read each one relevant to the work.
 - **`docs/adr/`:** the architecture decision records that touch the area in scope. In a multi-context repository, also `<context>/docs/adr/` for decisions scoped to one context.
 
-If a file does not exist, carry on without flagging it. `refine` creates them when a term or decision is actually settled.
+If a file does not exist, carry on without flagging it. `product-analyst` creates them when a term or decision is actually settled.
 
 ## Use the glossary's vocabulary
 
-Name domain concepts in specs, requirement text, issue titles, test names and review findings with the glossary's terms. Do not drift to synonyms it lists as avoided. A concept the glossary lacks is either invented language (reconsider it) or a real gap (add it during `refine`, with the developer).
+Name domain concepts in specs, requirement text, issue titles, test names and review findings with the glossary's terms. Do not drift to synonyms it lists as avoided. A concept the glossary lacks is either invented language (reconsider it) or a real gap (add it during `product-analyst`, with the human).
 
 ## Writing
 
@@ -25,4 +25,4 @@ Name domain concepts in specs, requirement text, issue titles, test names and re
 
 When work contradicts an existing ADR, say so explicitly and escalate it as a decision instead of silently overriding it:
 
-> Contradicts ADR-0007 (event-sourced orders); reopening needs a developer decision because…
+> Contradicts ADR-0007 (event-sourced orders); reopening needs a human decision because…

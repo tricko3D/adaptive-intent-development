@@ -7,7 +7,7 @@ Requirements: <requirement IDs from that feature's planned.md, or none>
 Blocked by: <issue IDs this cannot start before, or none>
 Parent: <the larger issue this is part of, such as the feature's issue, or none>
 Source: <skill and run that raised it, for example e2e-review R-20261210-1>
-Approval: <for wontfix, or a resolved decision: the developer's approval ID from `solo-check approve --kind decision --target <issue ID>`; otherwise none>
+Approval: <for wontfix, or a resolved decision: the human's approval ID from `solo-check approve --kind decision --target <issue ID>`; otherwise none>
 
 ## Description
 <What is wrong or undecided, and why it matters. For a defect: reproduction, expected result with its source, observed result, impact.>

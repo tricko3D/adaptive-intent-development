@@ -6,7 +6,7 @@
     {
       "name": "solo",
       "source": "./",
-      "description": "Refine intent, build in verified slices, review independently and improve the harness from evidence."
+      "description": "An agentic engineering team (CTO, product, QA, Tech Lead, Developer, Reviewer and Platform roles) supervised by one human: refine intent, build in verified slices, review independently and improve the harness from evidence."
     }
   ]
 }

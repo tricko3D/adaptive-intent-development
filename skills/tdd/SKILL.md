@@ -1,23 +1,23 @@
 ---
 name: tdd
-description: "Build a behaviour or fix a bug test-first at agreed seams, with expected values that come from an independent source. Use when the build skill implements a slice, or the developer asks for test-first or red-green work."
+description: "Build a behaviour or fix a bug test-first at agreed seams, with expected values that come from an independent source. Use when the Tech Lead implements a slice, or the human asks for test-first or red-green work."
 ---
 
 # /tdd
 
-Read the [shared contract](references/contract.md) and [rationalizations](references/rationalizations.md). This skill holds the rules of the loop. It does not drive a session: `build` or the developer runs the slice and applies them. Refactoring is not part of the loop. It belongs to `code-review` findings and to separately authorized refactoring under `build`.
+Read the [shared contract](references/contract.md) and [rationalizations](references/rationalizations.md). This skill holds the rules of the loop. It is a capability, not a role: Developers follow its loop and Reviewers judge its rules ([organization](references/organization.md)). It does not drive a session: a Developer, or the human, runs the slice and applies them. Refactoring is not part of the loop. It belongs to `reviewer` findings and to separately authorized refactoring under `tech-lead`.
 
 ## Seams
 
-Test only at seams agreed in the approved verification strategy (its seam and entrypoint column). A seam is a public boundary where behaviour can be observed without reaching inside. When a needed seam is missing, stop and escalate it as a strategy amendment; do not add a test at an unagreed seam. When invoked without an approved strategy, name the seams you intend to test at, say what each catches and misses and what it costs to run, and wait for the developer's confirmation before writing any test.
+Test only at seams agreed in the approved verification strategy (its seam and entrypoint column). A seam is a public boundary where behaviour can be observed without reaching inside. When a needed seam is missing, stop and escalate it as a strategy amendment; do not add a test at an unagreed seam. When invoked without an approved strategy, name the seams you intend to test at, say what each catches and misses and what it costs to run, and wait for the human's confirmation before writing any test.
 
 ## Is the loop worth running?
 
-Classify the change before writing a test. The loop applies when the behaviour has an input, an observable output and an expected result that exists independently of the code: business logic, a request/response contract, a transformation, validation, a bug with a known correct outcome. Configuration, wiring, glue, type annotations and plain delegation usually have no independent oracle. A unit test of them can only restate the implementation. For those, record the classification, the reason and the alternative proof (type check, build, an existing integration test, an e2e journey through the wiring) in the slice record. `code-review` judges that classification. Never classify a change as having no oracle just to avoid writing a test: if the PFS states an expected outcome, the oracle exists.
+Classify the change before writing a test. The loop applies when the behaviour has an input, an observable output and an expected result that exists independently of the code: business logic, a request/response contract, a transformation, validation, a bug with a known correct outcome. Configuration, wiring, glue, type annotations and plain delegation usually have no independent oracle. A unit test of them can only restate the implementation. For those, record the classification, the reason and the alternative proof (type check, build, an existing integration test, an e2e journey through the wiring) in the slice record. `reviewer` judges that classification. Never classify a change as having no oracle just to avoid writing a test: if the PFS states an expected outcome, the oracle exists.
 
 ## The loop
 
-Work in vertical slices. Write one test at one agreed seam, run it, and confirm it fails for the expected reason: a missing behaviour or wrong value, not an import error, typo or broken fixture. Write only the code that test needs, then run it green. Then the next behaviour. The first cycle is a tracer bullet that proves one path end to end. Never write a batch of tests before the implementation that satisfies them; bulk tests verify imagined behaviour and lock in a structure before it is understood. Slow runtime journeys (browser, device, full-stack) do not drive the red-green cycle. They come after the behaviour works, through the verification strategy and `e2e-review`.
+Work in vertical slices. Write one test at one agreed seam, run it, and confirm it fails for the expected reason: a missing behaviour or wrong value, not an import error, typo or broken fixture. Write only the code that test needs, then run it green. Then the next behaviour. The first cycle is a tracer bullet that proves one path end to end. Never write a batch of tests before the implementation that satisfies them; bulk tests verify imagined behaviour and lock in a structure before it is understood. Slow runtime journeys (browser, device, full-stack) do not drive the red-green cycle. They come after the behaviour works, through the verification strategy and `qa-engineer`.
 
 ## Expected values
 

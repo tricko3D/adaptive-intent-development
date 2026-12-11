@@ -1,0 +1,26 @@
+# Save as .agent-dev/evidence/<run-id>/<session-id>.replay.yaml.
+# A verified session needs commit_sha, started_at, ended_at and a trace_ref or video_ref that exists.
+run_id: null
+session_id: null
+feature_refs: []
+requirement_refs: []
+commit_sha: null
+dirty_diff_hash: null
+build_id: null
+environment: null
+fixture_ref: null
+session_type: null # planned-runtime or exploratory
+status: unverified # unverified | verified | failed | blocked
+started_at: null
+ended_at: null
+launch_command: null
+doctor_result: null
+video_ref: null
+trace_ref: null
+reproduction_ref: null
+logs_ref: null
+observed_side_effects: []
+findings: []
+issue_refs: [] # tracker issues filed for these findings and gaps: I-0007, or "#123" (quoted)
+coverage_gaps: []
+cleanup_result: null

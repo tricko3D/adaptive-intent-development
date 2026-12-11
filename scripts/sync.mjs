@@ -14,31 +14,41 @@ const check = process.argv.includes('--check');
 // Every skill reads the contract, which pulls in the adaptive-harness policy.
 // Those two documents name the templates and scripts in `common`.
 const common = {
-  references: ['contract.md', 'adaptive-harness.md'],
+  references: ['contract.md', 'adaptive-harness.md', 'organization.md'],
   assets: ['friction.csv', 'run-metrics.json', 'harness-mechanisms.yaml', 'task-execution-profile.yaml',
     'approval-record.json', 'run-event.json', 'architecture-rules.yaml', 'claude-settings.json', 'issue.md', 'feature-issue.md'],
   scripts: ['solo-lib.mjs', 'solo-check.mjs'],
 };
 
 // userOnly: the skill must carry `disable-model-invocation: true`; every other skill must not.
+// role: the sentence a role skill's body must start with, right after its frontmatter.
 const skills = {
   'setup': { userOnly: true, assets: ['issue-tracker-local.md', 'issue-tracker-github.md', 'issue-tracker-gitlab.md', 'domain.md'] },
-  'refine': { userOnly: true, assets: ['planned-feature-spec.md', 'verified-feature-spec.md', 'feature-index.md', 'run-config.yaml'] },
-  'refine-verification': { userOnly: true, assets: ['verification-strategy.md', 'replay-manifest.yaml'] },
-  'build': { userOnly: true, references: ['rationalizations.md'], assets: ['run-config.yaml', 'replay-manifest.yaml'] },
-  'orchestrate': { assets: ['run-plan.yaml', 'run-config.yaml'] },
-  'code-review': { references: ['rationalizations.md'] },
+  'product-manager': { role: 'You are the Product Manager.', userOnly: true, references: ['operation.md'], assets: ['mission.md', 'backlog.yaml', 'contract.md', 'feature-index.md'] },
+  'product-analyst': { role: 'You are a Product Analyst.', userOnly: true, assets: ['planned-feature-spec.md', 'verified-feature-spec.md', 'feature-index.md', 'run-config.yaml'] },
+  'qa-lead': { role: 'You are the QA Lead.', userOnly: true, assets: ['verification-strategy.md', 'replay-manifest.yaml'] },
+  'cto': { role: 'You are the CTO.', userOnly: true, references: ['operation.md'], assets: ['mission.md', 'backlog.yaml', 'contract.md'] },
+  'tech-lead': { role: 'You are a Tech Lead.', references: ['rationalizations.md', 'build.md', 'operation.md'], assets: ['run-plan.yaml', 'run-config.yaml', 'replay-manifest.yaml', 'mission.md', 'backlog.yaml', 'contract.md'] },
+  'developer': { role: 'You are a Developer.', references: ['rationalizations.md', 'build.md'], assets: ['run-config.yaml', 'replay-manifest.yaml'] },
+  'reviewer': { role: 'You are an independent Reviewer.', references: ['rationalizations.md'] },
+  'qa-engineer': { role: 'You are a QA Engineer.', assets: ['replay-manifest.yaml'] },
+  'accept': { userOnly: true, assets: ['run-plan.yaml'] },
   'tdd': { references: ['rationalizations.md'] },
-  'e2e-review': { assets: ['replay-manifest.yaml'] },
   'maintain-feature-map': { assets: ['feature-index.md', 'verified-feature-spec.md'] },
   'interop-tools': { assets: ['interop-tool.yaml'] },
-  'improve-harness': { userOnly: true },
+  'platform-engineer': { role: 'You are a Platform Engineer.', userOnly: true },
   'audit-harness': { userOnly: true },
 };
 
 // Backticked hyphenated words in SKILL.md that are not skill names.
 const notSkills = new Set(['solo-check', 'approval-status', 'long-running', 'timed-out', 'in-progress', 'disable-model-invocation', 'interop-invocation',
-  'interop-permission', 'run-config', 'architecture-rules', 'measured-value', 'review-candidate', 'retired-mechanism', 'draft-only', 'follow-up', 'sync-issues', 'claude-settings']);
+  'interop-permission', 'run-config', 'architecture-rules', 'measured-value', 'review-candidate', 'retired-mechanism', 'draft-only', 'follow-up', 'sync-issues', 'claude-settings',
+  'objective-work', 'awaiting-human', 'human-judgment', 'agent-builds', 'access-request', 'human-decision', 'human-avoidable',
+  'human-mechanical', 'environment-limitation', 'capability-request', 'friction-resolved', 'merge_to_integration', 'draft_refinement',
+  'refinement-candidates']);
+
+const ROLE_SECTIONS = ['Mission and responsibilities', 'Delegated authority', 'Outside your authority', 'Inputs and outputs',
+  'Delegation and reporting', 'Escalation', 'Evidence and completion', 'Rationalizations and failure modes'];
 
 const sources = { assets: 'templates', scripts: 'runtime', references: 'playbook' };
 const errors = [];
@@ -139,6 +149,11 @@ for (const [name, extra] of Object.entries(skills)) {
     const flag = meta['disable-model-invocation'] === true;
     if (extra.userOnly && !flag) errors.push(`skills/${name}: must set disable-model-invocation: true (user-invoked only)`);
     if (!extra.userOnly && flag) errors.push(`skills/${name}: sets disable-model-invocation but is listed as model-invocable`);
+  }
+  if (extra.role && fm) {
+    const rest = body.slice(fm[0].length).replace(/^\n+/, '');
+    if (!rest.startsWith(extra.role)) errors.push(`skills/${name}: the body must start, right after the frontmatter, with "${extra.role}"`);
+    for (const s of ROLE_SECTIONS) if (!new RegExp(`^## ${s}$`, 'm').test(body)) errors.push(`skills/${name}: role skill lacks a "## ${s}" section`);
   }
   if (/\b(playbook|templates|runtime)\//.test(body)) errors.push(`skills/${name}: SKILL.md points outside its own folder`);
   checkLinks(body, dir, `skills/${name}`);

@@ -1,0 +1,18 @@
+# The project backlog: what to build, in priority order, and how items depend on each other.
+# Status is derived by `solo-check backlog` from specs, contracts, approvals, evidence and the
+# operation log; never store it here. Feature intent lives in the PFS, users' view in feature issues.
+mission: .agent-dev/mission.md
+items:
+  - id: B-001
+    kind: feature # feature | integration | contract
+    title: null
+    feature: null # feature items: a feature ID from .features/index.md
+    contract: null # contract items: the contract ID in .agent-dev/contracts/ they implement
+    requirements: [] # integration items: the requirement IDs they deliver; feature items: optional subset
+    priority: 1 # lower is earlier
+    blocked_by: [] # hard dependencies: items that must be integrated (or accepted) before this one starts
+    contracts: [] # interface dependencies: contracts that must be agreed, and implemented if an item implements them
+    connects: [] # integration items: the items whose integrated work they connect
+    owns: [] # paths or globs this item's agents may change; concurrent items must not overlap
+    hold: null # the human's reason for parking the item, or null
+    issue_refs: [] # tracker issues this item resolves or that block it
