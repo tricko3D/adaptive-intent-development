@@ -74,11 +74,19 @@ Exploratory discussion works the same way, through the CEO. The cost is relay in
 
 The CEO starts or resumes the owning manager for each. It decides only routing, batching and order, which is the scheduling authority the contract already grants (`playbook/contract.md:25`).
 
-**Unverified host behaviour.** The tree depends on four things the spikes have not yet shown:
-- **S4:** a background subagent that starts its own background subagents receives their completion notifications and can resume them. The CTO and Tech Leads depend on this.
-- **S5:** a subagent can schedule its own fallback wake-up (the CTO's stall timer). If not, the CEO owns the timer and nudges the CTO.
-- **S6:** a `PreToolUse` hook on `Agent` sees both the caller's `agent_type` and the requested `subagent_type`.
-- **S7:** an answer can reach a depth-2 agent, either directly from the CEO or relayed through its manager, with the agent's context intact.
+**Host behaviour measured (spikes S4–S7, 2026-12-11, Claude Code 2.1.332, headless, one run each; hook logs confirm):**
+- **Depth 3 works.** CTO → Tech Lead → worker ran; the worker's file was written.
+- **S6 passed.** `PreToolUse` on `Agent` carries the caller's `agent_id`/`agent_type` (none for the root) and the requested `subagent_type`. The spawn table can be enforced.
+- **S4: background children do not report to a manager agent.** A manager that starts background children and waits ends its turn and returns to its parent. Every child's completion notification goes to the **root session**, not to the manager that started it.
+- **S4b: foreground waves work.** Several foreground `Agent` calls in one message run in parallel: two 20 s Tech Leads finished together after about 25 s. The manager receives every result when the wave completes.
+- **Resume works.** `SendMessage` to a finished agent resumes it with its context intact ("APPLE"). A message to a manager that already finished also resumes the manager: a child can wake its parent.
+- **S5: no timers below the root.** `ScheduleWakeup` is not available to agents. `CronCreate` is, but it is session-level. Stall timers belong to the root.
+- **S7 passed.** An answer reaches a depth-2 agent either directly from the root or relayed through its manager, with context intact. A relayed message carries no authority by itself, so answers cite the hook-recorded outcome ID (D-010) and the receiving agent checks it in `outcomes.jsonl`.
+
+**How managers supervise (D-015, hybrid):**
+- **CTO: background Tech Leads, routed by the root.** A hook records parent and child at every spawn (S6 shows the caller and the requested type). When a completion notification reaches the root (S4), the root resumes the CTO with one line, `child W-n stopped: <SOLO-REPORT line>`. The CTO then judges by evidence exactly as today. The root's `/loop` heartbeat replaces the CTO's `stall_minutes` timer (S5): each tick resumes the CTO for a status turn. The root forwards; it never judges.
+- **Product Manager and Tech Leads: foreground waves (S4b).** Each starts a parallel wave, receives every result, judges it, and starts the next. Refinement batches and slice rounds already have this shape. A child that needs a human answer ends its turn with its packet ID, and the answer resumes it (S7).
+- **Deferred: the CTO as its own top-level session** (Option D, spike S8 not run).
 
 ## 4. Discovery and persistent product records
 

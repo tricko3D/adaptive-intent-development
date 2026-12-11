@@ -97,3 +97,17 @@ Why the direction in `direction.md` is what it is. One entry per decision: what 
 - **Who spawns:** "Managers can spawn": the CEO, CTO, Product Manager and Tech Leads. Everyone else is a leaf.
 - **Depth:** "a deeper fixed tree for now is better". The tree is fixed and enforced; unlimited depth is out of scope for now.
 - **Consequence:** `playbook/organization.md` Delegation changes from "only the CTO and Tech Leads start agents; at most human → CTO → Tech Lead → worker" to the fixed tree in `direction.md` §3.
+
+## D-015 How manager agents supervise their children
+
+- **Status:** decided: hybrid. **Decided by:** human, 2026-12-11 ("just do C, we'll see later... the fog of war is thick").
+- **Finding (S4, S5):** A manager agent cannot wait for background children. Their completion notifications go to the root session, and agents cannot schedule wake-ups. Foreground waves run in parallel and return every result to the manager together. `SendMessage` resumes any finished agent with its context, including a manager.
+- **Alternatives:**
+  - **Waves everywhere.** Each manager dispatches a parallel foreground wave, judges the results by evidence, then dispatches the next wave. It is simple and needs no routing. A wave waits for its slowest member, though, nobody can intervene mid-flight, and the CTO cannot refill capacity the moment one Tech Lead finishes.
+  - **Root as event router.** Background children; the root forwards each completion to the manager that started it, using a spawn registry the hooks write, and owns the stall timer. This keeps the CTO's current design: continuous dispatch, stall detection, challenge, replace. The root carries one line per event and judges nothing.
+  - **Hybrid.** The CTO's Tech Leads run in the background and the root routes their events. The Product Manager and Tech Leads use foreground waves, because refinement batches and slice rounds are wave-shaped already.
+- **Decision:**
+  - The CTO's Tech Leads run in the background. The root session forwards each completion to the CTO, using the hook-written spawn registry, and owns the stall timer through `/loop`.
+  - The Product Manager and the Tech Leads use foreground waves.
+  - Revisit with evidence from DeltaPad.
+- **Deferred alternative (Option D):** the CTO as its own top-level interactive session running `/loop`. It gets its own notifications, timer and context, and the CEO messages it across sessions. This build lists local peer sessions (`ListAgents`), but delivery, waking and replies are untested (spike S8), the human would open the session once per operation, and the feature may not exist on every host. Reconsider if routing load or context in the root session proves a problem.
