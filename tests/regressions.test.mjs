@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { lifecycleReport, trustReport } from '../runtime/solo-ceo.mjs';
 import {
-  ContextError, FRICTION_HEADER, ITEM_STATUS, commitWork, newApprovalId, operationState, releaseAssignment, requirementState, validateProject,
+  ContextError, FRICTION_HEADER, GITHUB_LIST_LIMIT, ITEM_STATUS, commitWork, newApprovalId, operationState, operationStatus, releaseAssignment, requirementState, syncGitHubIssues, validateProject,
 } from '../runtime/solo-lib.mjs';
 
 process.env.GIT_CONFIG_GLOBAL = devNull;
@@ -155,4 +155,34 @@ test('a refused commit leaves nothing staged', () => {
   write(wt, { 'src/a.ts': 'changed\n' });
   assert.throws(() => commitWork(root, { item: 'B-001', message: 'm', checkStaged: () => { throw new ContextError('refused'); } }), /refused/);
   assert.equal(g(wt, 'diff', '--cached', '--name-only').trim(), '');
+});
+
+test('a truncated GitHub listing never deletes mirrors of issues it could not list', () => {
+  const root = tmp();
+  write(root, {
+    '.agent-dev/issue-tracker.md': '# Issue tracker\n\nTracker: github\nFiling: autonomous\nRepository: owner/repo\n',
+    '.agent-dev/issues/GH-5000.md': '# #5000: Older defect\n',
+  });
+  const issue = (number) => ({ number, title: `issue ${number}`, body: 'Feature: none\n', state: 'OPEN', stateReason: null, labels: [{ name: 'solo:defect' }], assignees: [], comments: [], url: `https://github.com/owner/repo/issues/${number}`, updatedAt: '2026-12-12T10:00:00Z' });
+  const full = Array.from({ length: GITHUB_LIST_LIMIT }, (_, k) => issue(k + 1));
+  const runGh = (args) => JSON.stringify(args.includes('solo:defect') ? full : []);
+  const res = syncGitHubIssues(root, { runGh });
+  assert.deepEqual(res.truncated, ['solo:defect']);
+  assert.deepEqual(res.removed, []);
+  assert.ok(existsSync(join(root, '.agent-dev/issues/GH-5000.md')));
+});
+
+test('a cost limit caps the operation when a run\'s spend cannot be read', () => {
+  const root = tmp();
+  write(root, {
+    '.agent-dev/mission.md': readFileSync(join(repo, 'templates/mission.md'), 'utf8').replace('| cost_limit | none |', '| cost_limit | 10 |'),
+    '.agent-dev/operation/events.jsonl': [
+      { event: 'assigned', assignment: 'W-1', item: 'B-001', role: 'feature', worktree: '.agent-dev/worktrees/B-001', run_id: 'R-1' },
+      { event: 'released', assignment: 'W-1', outcome: 'failed', reason: 'x' },
+    ].map((e) => JSON.stringify({ timestamp: new Date().toISOString(), ...e })).join('\n') + '\n',
+    '.agent-dev/worktrees/B-001/.agent-dev/runs/R-1/metrics.json': '{ not json',
+  });
+  const st = operationStatus(root);
+  assert.equal(st.cost, null);
+  assert.ok(st.caps.some((c) => /R-1/.test(c)), JSON.stringify(st.caps));
 });

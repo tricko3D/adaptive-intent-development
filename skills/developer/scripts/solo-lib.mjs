@@ -1496,7 +1496,8 @@ export function syncGitHubIssues(root, { runGh = defaultRunGh } = {}) {
     writeFileSync(file, text);
     written.push(issue.number);
   }
-  for (const e of listDir(dir)) {
+  const listingComplete = !truncated.length;
+  for (const e of listingComplete ? listDir(dir) : []) {
     const m = e.isFile() && e.name.match(MIRROR_FILE_RE);
     if (m && !byNumber.has(Number(m[1]))) { rmSync(join(dir, e.name)); removed.push(Number(m[1])); }
   }
@@ -2260,16 +2261,19 @@ function observeAssignment(root, a, item, envelope, now) {
   };
 }
 
+/** The operation's spend from its runs' metrics; a run whose metrics cannot be read makes the total unknown. */
 function runCost(root, assignments) {
-  let total = null; const seen = new Set();
+  let total = null; const seen = new Set(); const unreadable = [];
   for (const a of assignments) {
     if (!a.worktree || !a.run_id || seen.has(a.run_id)) continue;
     seen.add(a.run_id);
     const f = join(root, a.worktree, STATE_DIR, 'runs', a.run_id, 'metrics.json');
     if (!existsSync(f)) continue;
-    try { const m = JSON.parse(readFileSync(f, 'utf8')); if (typeof m.total_cost === 'number') total = (total ?? 0) + m.total_cost; } catch { }
+    let m;
+    try { m = JSON.parse(readFileSync(f, 'utf8')); } catch { unreadable.push(a.run_id); continue; }
+    if (typeof m?.total_cost === 'number') total = (total ?? 0) + m.total_cost;
   }
-  return total;
+  return unreadable.length ? { total: null, unreadable } : { total, unreadable };
 }
 
 /** Everything the CTO acts on: assignments as observed, capacity, what to dispatch, budgets and the human's pending decisions. */
@@ -2283,10 +2287,11 @@ export function operationStatus(root, { now = new Date() } = {}) {
   const items = new Map(backlog.items.map((i) => [i.id, i]));
   const assignments = op.open.map((a) => observeAssignment(root, a, items.get(a.item), envelope, now.getTime()));
   const elapsedHours = op.started_at ? (now - Date.parse(op.started_at)) / 3600000 : 0;
-  const cost = runCost(root, op.assignments);
+  const { total: cost, unreadable } = runCost(root, op.assignments);
   const caps = [];
   if (envelope.time_limit_hours !== null && elapsedHours >= envelope.time_limit_hours) caps.push(`time limit of ${envelope.time_limit_hours}h reached`);
   if (envelope.cost_limit !== null && cost !== null && cost >= envelope.cost_limit) caps.push(`cost limit of ${envelope.cost_limit} reached`);
+  if (envelope.cost_limit !== null && unreadable.length) caps.push(`cost limit of ${envelope.cost_limit} cannot be checked: metrics of ${unreadable.join(', ')} are not valid JSON`);
   const approved = missionApproved(root, mission, ledger);
   const capacity = Math.max(0, envelope.concurrency - op.open.length);
   const activeOwns = op.open.filter((a) => BUILD_ROLES.includes(a.role)).map((a) => items.get(a.item)?.owns ?? []);

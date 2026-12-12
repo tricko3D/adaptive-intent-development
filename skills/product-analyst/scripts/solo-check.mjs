@@ -576,7 +576,7 @@ function cmdSyncIssues(opts) {
   const lines = [
     `synced ${res.repository}: ${res.written.length} written, ${res.unchanged.length} unchanged, ${res.removed.length} removed`,
     ...res.removed.map((n) => `  removed GH-${n}.md (no solo:<type> label, or deleted)`),
-    ...res.truncated.map((l) => `  warning: ${l} hit the list limit, so some issues were not mirrored`),
+    ...res.truncated.map((l) => `  warning: ${l} hit the list limit, so some issues were not mirrored and no mirror file was removed`),
   ];
   print(opts, res, lines.join('\n'));
 }
