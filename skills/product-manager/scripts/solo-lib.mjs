@@ -1680,10 +1680,6 @@ export function checkRecordProblems(root, doc, runId) {
 export const ACCEPTANCE_PHASES = ['objective-work', 'awaiting-human', 'reconcile', 'done'];
 const OPTIONAL_CHECK_RE = /^(no|optional)\b/i;
 
-const specState = (text, kind, target, ledger) => {
-  const { status, approved } = approvedDocument(text, { kind, target, ledger });
-  return { status, approved };
-};
 
 function featureRecords(root, id) {
   const dir = join(root, FEATURES_DIR, id);
@@ -1779,8 +1775,8 @@ export function acceptanceReport(root, { features }) {
 
   const report = features.map((id) => {
     const rec = featureRecords(root, id);
-    const pfs = specState(rec.planned, 'pfs', id, ledger);
-    const strategy = specState(rec.strategy, 'strategy', id, ledger);
+    const pfs = approvedDocument(rec.planned, { kind: 'pfs', target: id, ledger });
+    const strategy = approvedDocument(rec.strategy, { kind: 'strategy', target: id, ledger });
     const featureIssues = issues.filter((i) => featureOf(i) === id);
     const open = (type) => featureIssues.filter((i) => i.type === type && !CLOSED_ISSUE_STATUS.includes(i.status));
     const staleRequirements = new Set((staleness?.stale ?? []).filter((x) => x.feature === id).map((x) => x.requirement));
@@ -1988,7 +1984,6 @@ export function operationState(root) {
   };
 }
 
-/** One past the highest W-<n> the log ever named, so a malformed or rejected event never causes a reused ID. */
 function nextAssignmentId(root) {
   const used = readOperationLog(root).items.map(({ value }) => /^W-(\d+)$/.exec(String(value.assignment ?? ''))?.[1]).filter(Boolean).map(Number);
   return `W-${Math.max(0, ...used) + 1}`;
@@ -2137,8 +2132,8 @@ export function backlogReport(root) {
       const missing = [];
       for (const f of features) {
         const read = (name) => { const abs = join(root, FEATURES_DIR, f, name); return existsSync(abs) ? readFileSync(abs, 'utf8') : null; };
-        if (!specState(read('planned.md'), 'pfs', f, ledger).approved) missing.push(`${f} has no approved Planned Feature Spec`);
-        if (!specState(read('verification.md'), 'strategy', f, ledger).approved) missing.push(`${f} has no approved verification strategy`);
+        if (!approvedDocument(read('planned.md'), { kind: 'pfs', target: f, ledger }).approved) missing.push(`${f} has no approved Planned Feature Spec`);
+        if (!approvedDocument(read('verification.md'), { kind: 'strategy', target: f, ledger }).approved) missing.push(`${f} has no approved verification strategy`);
       }
       for (const c of it.contracts) if (!contractAgreed(contractById.get(c), ledger)) missing.push(`contract ${c} is not agreed`);
       return missing;
@@ -2193,7 +2188,7 @@ export function backlogReport(root) {
 // ---------------------------------------------------------------------------
 // Operation: dispatch, supervision and integration
 
-const missionApproved = (root, mission, ledger) => mission.exists && specState(mission.text, 'mission', MISSION_TARGET, ledger).approved;
+const missionApproved = (root, mission, ledger) => mission.exists && approvedDocument(mission.text, { kind: 'mission', target: MISSION_TARGET, ledger }).approved;
 
 function lastLine(file) {
   if (!existsSync(file)) return null;
@@ -2261,7 +2256,6 @@ function observeAssignment(root, a, item, envelope, now) {
   };
 }
 
-/** The operation's spend from its runs' metrics; a run whose metrics cannot be read makes the total unknown. */
 function runCost(root, assignments) {
   let total = null; const seen = new Set(); const unreadable = [];
   for (const a of assignments) {

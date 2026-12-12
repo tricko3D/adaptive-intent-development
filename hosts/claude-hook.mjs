@@ -110,7 +110,9 @@ function checkManifestEdit(tool, ti, rel) {
   try { after = parseYaml(next, rel); } catch (e) { block(`interop manifest ${rel} would not parse (${e.message}); authority files must stay valid.`); }
   let before = null;
   try { before = current === null ? null : parseYaml(current, rel); } catch { before = null; }
-  const staysGated = after?.developer_approval_required === true;
+  const wasGated = before !== null && before?.developer_approval_required !== false;
+  const releasesOldEntrypoint = wasGated && typeof before?.entrypoint === 'string' && before.entrypoint.trim() !== '' && before.entrypoint !== after?.entrypoint;
+  const staysGated = after?.developer_approval_required === true && !releasesOldEntrypoint;
   if (staysGated) return;
   const changed = before === null || AUTHORITY_FIELDS.some((k) => JSON.stringify(before?.[k] ?? null) !== JSON.stringify(after?.[k] ?? null));
   if (!changed) return;

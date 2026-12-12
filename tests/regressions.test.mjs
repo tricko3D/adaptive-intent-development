@@ -186,3 +186,17 @@ test('a cost limit caps the operation when a run\'s spend cannot be read', () =>
   assert.equal(st.cost, null);
   assert.ok(st.caps.some((c) => /R-1/.test(c)), JSON.stringify(st.caps));
 });
+
+test('moving a gated tool\'s entrypoint needs the human\'s interop-permission, since the old command would run ungated', () => {
+  const root = tmp();
+  const manifest = (entry) => `name: seed\ndescription: Seed.\npermission_level: writes fixtures\ndeveloper_approval_required: true\nentrypoint: ${entry}\n`;
+  write(root, { '.agent-dev/interop/seed.yaml': manifest('./tools/seed') });
+  const edit = () => hook(root, 'pre-tool-use', { tool_name: 'Edit', tool_input: { file_path: join(root, '.agent-dev/interop/seed.yaml'), old_string: './tools/seed', new_string: './tools/other' } });
+  const refused = edit();
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /interop-permission/);
+  const tighten = hook(root, 'pre-tool-use', { tool_name: 'Edit', tool_input: { file_path: join(root, '.agent-dev/interop/seed.yaml'), old_string: 'writes fixtures', new_string: 'writes fixtures only' } });
+  assert.equal(tighten.status, 0, tighten.stderr);
+  assert.equal(solo(root, 'approve', '--kind', 'interop-permission', '--target', 'seed', '--by', 'human').status, 0);
+  assert.equal(edit().status, 0);
+});
