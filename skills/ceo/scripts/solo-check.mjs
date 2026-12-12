@@ -31,6 +31,12 @@ const jsonHelp = (w) => opt('--json', 'print machine-readable JSON', w);
 const ROOT_HELP = rootHelp();
 const JSON_HELP = jsonHelp();
 
+const TARGET_HELP = 'what the kind approves: a feature ID (pfs, strategy, acceptance), a tool name (interop-*),\n'
+  + 'a rule ID (exception), an issue or decision ID (decision), a contract ID, "mission", "vision", "ceo" (delegation),\n'
+  + '"run-config", or a delegated decision DD-NNNN (reversal)';
+const REVISION_HELP = 'revision the approval must carry (default: the current revision of the approved record;\n'
+  + 'for acceptance: git HEAD)';
+
 const COMMANDS = {
   validate: {
     summary: 'check every SoloFactory record; exit 1 on errors',
@@ -198,9 +204,8 @@ ${JSON_HELP}`,
       + 'malformed, not-covered, scope-mismatch or ledger-invalid).\n\n'
       + [
         opt('--kind KIND', `one of ${APPROVAL_KINDS.join(', ')}`, 19),
-        opt('--target ID', 'feature ID, tool name, rule ID, issue ID or "run-config"', 19),
-        opt('--revision REV', 'revision the approval must carry (default for pfs and strategy: the spec\'s\n'
-          + 'current Revision; for interop-invocation: the manifest\'s current revision)', 19),
+        opt('--target ID', TARGET_HELP, 19),
+        opt('--revision REV', REVISION_HELP, 19),
         opt('--id ID', 'check this approval ID instead of searching for any usable one', 19),
         opt('--covers OP', `the approval must explicitly cover this downstream operation (${ACCEPTANCE_COVERS.join(', ')})`, 19),
         rootHelp(19), jsonHelp(19),
@@ -222,10 +227,9 @@ ${JSON_HELP}`,
       + 'agents must never run it. One decision may cover several targets: each gets its own record.\n\n'
       + [
         opt('--kind KIND', `one of ${APPROVAL_KINDS.join(', ')}`, 19),
-        opt('--target IDS', 'feature ID, tool name, rule ID, issue ID, contract ID, "mission" or "run-config";\ncomma-separate several', 19),
+        opt('--target IDS', `${TARGET_HELP};\ncomma-separate several`, 19),
         opt('--by NAME', 'who decided (default: git user.name, then the OS user)', 19),
-        opt('--revision REV', "approved revision (default for pfs and strategy: the spec's current Revision;\n"
-          + "for interop-invocation: the manifest's current revision; for acceptance: git HEAD)", 19),
+        opt('--revision REV', REVISION_HELP, 19),
         opt('--covers OPS', `acceptance only: downstream operations this decision authorizes, comma-separated:\n`
           + 'merge (merge exactly the accepted revision), ship (close the feature issues as shipped)', 19),
         opt('--scope TEXT', 'what the approval covers', 19),
@@ -579,7 +583,7 @@ function cmdSyncIssues(opts) {
 
 function requireKindAndTarget(opts) {
   if (!APPROVAL_KINDS.includes(opts.kind)) die(`--kind must be one of ${APPROVAL_KINDS.join(', ')}`);
-  if (!opts.target) die('--target is required (feature ID, tool name, rule ID, issue ID or "run-config")');
+  if (!opts.target) die(`--target is required: ${TARGET_HELP.replace(/\n/g, ' ')}`);
   if (opts.covers !== undefined && !list(opts.covers).every((c) => ACCEPTANCE_COVERS.includes(c))) die(`--covers takes ${ACCEPTANCE_COVERS.join(', ')}`);
 }
 

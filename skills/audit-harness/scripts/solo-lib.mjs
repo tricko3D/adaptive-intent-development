@@ -1966,16 +1966,16 @@ export function operationState(root) {
     const a = assignments.get(e.assignment);
     if (!a) { bad(`${e.event} names unknown assignment ${e.assignment}`); continue; }
     if (a.released) { bad(`${e.event} after assignment ${a.id} was released`); continue; }
+    if (e.event === 'supervised' && !SUPERVISION_ACTIONS.includes(e.action)) { bad(`action must be one of ${SUPERVISION_ACTIONS.join(', ')}`); continue; }
+    if (e.event === 'released' && !RELEASE_OUTCOMES.includes(e.outcome)) { bad(`outcome must be one of ${RELEASE_OUTCOMES.join(', ')}`); continue; }
     a.last_event_at = e.timestamp;
     if (e.event === 'attached') { a.agent_id = e.agent_id ?? null; a.stopped = null; }
     if (e.event === 'worker-stopped') a.stopped = { at: e.timestamp, report: e.report ?? null, summary: e.summary ?? null, transcript: e.transcript ?? null };
     if (e.event === 'supervised') {
-      if (!SUPERVISION_ACTIONS.includes(e.action)) bad(`action must be one of ${SUPERVISION_ACTIONS.join(', ')}`);
       a.supervision.push({ at: e.timestamp, action: e.action, detail: e.detail ?? null });
       if (['redirect', 'assist'].includes(e.action)) a.stopped = null;
     }
     if (e.event === 'released') {
-      if (!RELEASE_OUTCOMES.includes(e.outcome)) bad(`outcome must be one of ${RELEASE_OUTCOMES.join(', ')}`);
       a.released = { at: e.timestamp, outcome: e.outcome, reason: e.reason ?? null, evidence_refs: e.evidence_refs ?? [], awaiting: Array.isArray(e.awaiting) ? e.awaiting : [] };
     }
   }
@@ -2444,16 +2444,20 @@ export function commitWork(root, { item: itemId, message, paths = [], sandboxHel
   assertProjectWorktree(main, wt);
   const branch = git(wt, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
   if (branch !== a.branch) throw new ContextError(`${a.worktree} is on ${branch}, not ${a.branch}`);
+  if (paths.length && git(wt, ['diff', '--cached', '--name-only']).trim()) throw new ContextError(`${a.worktree} has staged changes, which a commit of --paths would include; unstage them first`);
+  let committed = false;
   try {
     git(wt, ['add', '-A', '--', ...(paths.length ? paths : ['.'])]);
     const files = git(wt, ['diff', '--cached', '--name-only', '--no-renames', '-z']).split('\0').filter(Boolean);
     if (!files.length) throw new ContextError(`nothing to commit in ${a.worktree}`);
     const ledger = files.filter((f) => LEDGER_FILES.includes(f));
-    if (ledger.length) { git(wt, ['reset', '-q']); throw new ContextError(`the work changes ${ledger.join(', ')}; only the human writes the approval ledger`); }
+    if (ledger.length) throw new ContextError(`the work changes ${ledger.join(', ')}; only the human writes the approval ledger`);
     checkStaged?.(wt, files);
     git(wt, ['commit', '-q', '-m', message]);
+    committed = true;
     return { assignment: a.id, branch, commit: headOf(wt), files };
   } catch (e) {
+    if (!committed) { try { git(wt, ['reset', '-q']); } catch { } }
     if (e instanceof ContextError) throw e;
     const detail = String(e.stderr || e.message).trim();
     throw new ContextError(`git could not commit in ${a.worktree}: ${detail}${sandboxHelp && /Operation not permitted|Read-only file system/.test(detail) ? `\n${sandboxHelp}` : ''}`);
@@ -2638,7 +2642,11 @@ export function releaseAssignment(root, { assignment, outcome, reason = null, ev
   if (!RELEASE_OUTCOMES.includes(outcome)) throw new UsageError(`--outcome must be one of ${RELEASE_OUTCOMES.join(', ')}`);
   if (outcome !== 'completed' && !nonEmptyString(reason)) throw new UsageError(`--reason is required for ${outcome}`);
   const base = a.worktree ? join(root, a.worktree) : root;
-  for (const e of evidence) if (!existsSync(resolve(base, e))) throw new UsageError(`evidence ${e} does not exist in ${a.worktree ?? 'the project'}`);
+  for (const e of evidence) {
+    const abs = resolve(base, e);
+    if (!insideRoot(base, abs)) throw new UsageError(`evidence ${e} is outside ${a.worktree ?? 'the project'}`);
+    if (!existsSync(abs)) throw new UsageError(`evidence ${e} does not exist in ${a.worktree ?? 'the project'}`);
+  }
   if (outcome === 'completed' && BUILD_ROLES.includes(a.role)) {
     const problems = completionProblems(root, a);
     if (problems.length) throw new ContextError(`${a.id} is not complete: ${problems.join('; ')}`);

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { lifecycleReport } from '../runtime/solo-ceo.mjs';
-import { ITEM_STATUS, newApprovalId, requirementState, validateProject } from '../runtime/solo-lib.mjs';
+import { lifecycleReport, trustReport } from '../runtime/solo-ceo.mjs';
+import {
+  ContextError, FRICTION_HEADER, ITEM_STATUS, commitWork, newApprovalId, operationState, releaseAssignment, requirementState, validateProject,
+} from '../runtime/solo-lib.mjs';
 
 process.env.GIT_CONFIG_GLOBAL = devNull;
 
@@ -107,4 +109,50 @@ describe('requirement state', () => {
 
 test('every status the backlog derives is a known item status', () => {
   assert.ok(ITEM_STATUS.includes('awaiting-human'));
+});
+
+describe('operation log events are applied only when valid', () => {
+  const log = (root, events) => write(root, { '.agent-dev/operation/events.jsonl': events.map((e) => JSON.stringify({ timestamp: '2026-12-12T10:00:00.000Z', ...e })).join('\n') + '\n' });
+  test('a release with an unknown outcome leaves the assignment open', () => {
+    const root = tmp();
+    log(root, [{ event: 'assigned', assignment: 'W-1', item: 'B-001', role: 'review' }, { event: 'released', assignment: 'W-1', outcome: 'vanished' }]);
+    const op = operationState(root);
+    assert.equal(op.open.length, 1);
+    assert.ok(op.problems.some((p) => /outcome must be one of/.test(p.message)));
+  });
+  test('supervision with an unknown action is not recorded as supervision', () => {
+    const root = tmp();
+    log(root, [{ event: 'assigned', assignment: 'W-1', item: 'B-001', role: 'review' }, { event: 'supervised', assignment: 'W-1', action: 'shout', detail: 'x' }]);
+    assert.deepEqual(operationState(root).assignments[0].supervision, []);
+  });
+  test('release evidence must be inside the project', () => {
+    const outer = tmp();
+    const root = join(outer, 'project');
+    write(outer, { 'secret.txt': 'outside\n' });
+    log(root, [{ event: 'assigned', assignment: 'W-1', item: 'B-001', role: 'review' }]);
+    assert.throws(() => releaseAssignment(root, { assignment: 'W-1', outcome: 'cancelled', reason: 'x', evidence: ['../secret.txt'] }), /outside/);
+  });
+});
+
+test('a defect of unknown severity weighs as critical instead of making trust undefined', () => {
+  const root = tmp();
+  write(root, { '.agent-dev/friction.csv': `${FRICTION_HEADER}\n2026-12-12T10:00:00Z,E-1,,F-001,,,,human-correction,,,,,,,catastrophic\n` });
+  const policy = { severity_weights: { minor: 1, major: 2, critical: 5 }, correction_factor: 2 };
+  const t = trustReport(root, policy);
+  assert.ok(Number.isFinite(t.trust));
+  assert.equal(t.failures[0].weight, 10);
+});
+
+test('a refused commit leaves nothing staged', () => {
+  const root = tmp();
+  const g = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' });
+  g(root, 'init', '-q', '-b', 'main');
+  write(root, { '.agent-dev/backlog.yaml': 'items: []\n', 'src/a.ts': 'a\n' });
+  g(root, 'add', '-A'); g(root, 'commit', '-qm', 'base');
+  g(root, 'worktree', 'add', '-q', '-b', 'solo/B-001', join(root, '.agent-dev/worktrees/B-001'));
+  write(root, { '.agent-dev/operation/events.jsonl': `${JSON.stringify({ timestamp: '2026-12-12T10:00:00.000Z', event: 'assigned', assignment: 'W-1', item: 'B-001', role: 'feature', worktree: '.agent-dev/worktrees/B-001', branch: 'solo/B-001' })}\n` });
+  const wt = join(root, '.agent-dev/worktrees/B-001');
+  write(wt, { 'src/a.ts': 'changed\n' });
+  assert.throws(() => commitWork(root, { item: 'B-001', message: 'm', checkStaged: () => { throw new ContextError('refused'); } }), /refused/);
+  assert.equal(g(wt, 'diff', '--cached', '--name-only').trim(), '');
 });

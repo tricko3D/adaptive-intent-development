@@ -265,7 +265,7 @@ solo approve --kind interop-invocation --target seed-data --scope "seed 3 rows"
 
 Without the `solo` command, run `node <plugin>/runtime/solo-check.mjs approve …` with the same options.
 
-Kinds: `pfs`, `strategy`, `run-config`, `interop-invocation` (one use by default), `interop-permission`, `exception`, `decision`, `acceptance`, `mission`, `contract`. `--expires` and `--uses` bound an approval. For specs, the command prints the `Status`, `Revision` and `Approval` lines to set.
+Kinds: `pfs`, `strategy`, `run-config`, `interop-invocation` (one use by default), `interop-permission`, `exception`, `decision`, `acceptance`, `mission`, `contract`, `vision`, `delegation` and `reversal` (of a delegated decision, `DD-NNNN`). `--expires` and `--uses` bound an approval. For specs, the command prints the `Status`, `Revision` and `Approval` lines to set. An approval binds the revision it approves, so `approve` refuses a revision-bound kind or an `interop-invocation` whose record does not exist yet.
 
 One decision may authorize several things, but only those it names:
 
@@ -280,7 +280,7 @@ Agents find approvals themselves; you never relay an ID:
 
 ```
 $ solo approval-status --kind pfs --target F-001
-valid A-20261210T120000Z-0a1b (pfs F-001 @ sha256:0123456789abcdef) decided by Human Name at 2026-12-10T12:00:00.000Z
+valid A-20261210T120000Z-0a1b2c3d (pfs F-001 @ sha256:0123456789abcdef) decided by Human Name at 2026-12-10T12:00:00.000Z
 ```
 
 With `--json` the result carries `status`, `valid`, `kind`, `target`, `revision`, the `approval` record, `uses_remaining`, every `candidates` record with the reasons it was rejected, and `ledger_problems`.
@@ -288,7 +288,7 @@ With `--json` the result carries `status`, `valid`, `kind`, `target`, `revision`
 `solo-check` decides validity from the ledger alone:
 
 - An approval matches its kind and target.
-- `pfs`, `strategy`, `mission` and `contract` approvals must carry the record's current revision. `interop-invocation` approvals carry the manifest's revision; records from before 0.6.0 have none and are not revision-bound.
+- `pfs`, `strategy`, `mission`, `contract`, `vision` and `delegation` approvals must carry the record's current revision. `interop-invocation` approvals carry the manifest's revision; records from before 0.6.0 have none and are not revision-bound.
 - It must not have expired or used up its uses.
 - With `--covers`, it must name that operation.
 - Status `stale`, `expired`, `exhausted`, `not-covered`, `scope-mismatch` (the ID belongs to another kind or target) or `missing` explains a rejection.

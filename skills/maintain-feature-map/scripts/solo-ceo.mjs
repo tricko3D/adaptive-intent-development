@@ -1027,7 +1027,7 @@ export function trustReport(root, policy = delegationPolicy(root).policy) {
     }
   }
   if (!known || factor === null) return { trust: null, successes, failures, reason: 'severity_weights and correction_factor are not set in the delegation policy' };
-  const weightOf = (f) => weights[f.severity] * (f.factor ? factor : 1);
+  const weightOf = (f) => (SEVERITIES.includes(f.severity) ? weights[f.severity] : weights.critical) * (f.factor ? factor : 1);
   const alpha = 1 + successes.length;
   const beta = 1 + failures.reduce((s, f) => s + weightOf(f), 0);
   return { trust: alpha / (alpha + beta), alpha, beta, successes, failures: failures.map((f) => ({ ...f, weight: weightOf(f) })) };
