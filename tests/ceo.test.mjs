@@ -925,6 +925,33 @@ describe('lifecycle routing and the refined vision', () => {
 });
 
 describe('portable decision terminal', () => {
+  test('skills-only sessions can confirm an open packet without host selection or delegated authority', async () => {
+    const root = project();
+    assert.equal(cli(root, 'swarm', 'start', 'codex:main', 'ceo').status, 0);
+    openDecision(root);
+    assert.match(cli(root, 'decision', 'open', 'D-0001').stdout, /solo host present D-0001/);
+    const piped = spawnSync(process.execPath, [join(repo, 'bin/solo.mjs'), 'host', 'present', 'D-0001'], { cwd: root, input: '1\n', encoding: 'utf8' });
+    assert.match(piped.stderr, /interactive terminal/);
+    const answer = await present(root, null, 'D-0001', () => '1');
+    assert.equal(answer.source, 'human-terminal');
+    assert.equal(answer.host, null);
+    assert.equal(answer.answer, OPTS[0]);
+    assert.equal(existsSync(join(root, '.agent-dev/host.local.json')), false);
+    assert.equal(existsSync(join(root, '.agent-dev/approvals.jsonl')), false);
+    await assert.rejects(present(root, null, 'D-0001', () => '1'), /Already answered/);
+    assert.equal(json(root, 'validate').status, 0);
+  });
+
+  test('an unselected presenter never runs predictors or overrides a selected host', async () => {
+    const root = project();
+    experiment(root, { ceo: R(WHOLE) });
+    openDecision(root);
+    await assert.rejects(present(root, null, 'D-0001', () => '1'), /require a selected host/);
+    assert.equal(ceoLog(root).length, 0);
+    switchHost(root, adapters[1]);
+    await assert.rejects(present(root, null, 'D-0001', () => '1'), /Host changed/);
+  });
+
   for (const adapter of adapters) test(`${adapter.id}: identical bytes, attributable answers and independent cohorts`, async () => {
     const root = project();
     switchHost(root, adapter);

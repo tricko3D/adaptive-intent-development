@@ -3,7 +3,7 @@ import { userInfo } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { ContextError, DECISIONS_DIR } from '../runtime/solo-lib.mjs';
 import {
-  captureAnswer, latestPacket, outcomes, packetSettled, readPayload, readyPresentation, resolvedDecisions,
+  captureAnswer, latestPacket, outcomes, packetSettled, predictorConfig, readPayload, readyPresentation, resolvedDecisions,
 } from '../runtime/solo-ceo.mjs';
 import { dispatchPredictions } from '../runtime/solo-predict.mjs';
 import { withHostLock } from '../runtime/solo-handover.mjs';
@@ -20,13 +20,18 @@ export function render(view, proposal) {
 export async function present(root, adapter, id, ask) {
   if (!/^D-\d{4,}$/.test(id)) throw new ContextError('Expected D-0001 style decision ID');
   return withHostLock(root, async (state) => {
-    if (state.host !== adapter.id) throw new ContextError('Host changed before presentation');
+    if (state.host !== (adapter?.id ?? null)) throw new ContextError('Host changed before presentation');
     const packet = latestPacket(root, id);
     if (!packet) throw new ContextError(`Run solo decision open ${id} first`);
     const match = (r) => r.decision === id && r.packet_hash === packet.packet_hash;
     const assisted = outcomes(root).some((r) => match(r) && r.type === 'recommendation-requested');
     if (resolvedDecisions(root).some(match)) throw new ContextError('Already answered or decided');
-    if (!assisted && !packetSettled(root, packet)) await dispatchPredictions(root, id, { adapter });
+    if (!adapter) {
+      const config = predictorConfig(root);
+      if (config.problems.length || Object.values(config.slots).some(Boolean)) {
+        throw new ContextError('Configured predictors require a selected host. Check the predictor configuration and host integration.');
+      }
+    } else if (!assisted && !packetSettled(root, packet)) await dispatchPredictions(root, id, { adapter });
     const view = readyPresentation(root, id);
     if (packet.payload_hash !== view.payload_hash) throw new ContextError('Decision changed during dispatch');
     const { payload } = readPayload(root, view.payload_hash);
@@ -34,7 +39,7 @@ export async function present(root, adapter, id, ask) {
     const answer = /^[1-9]$/.test(reply) ? view.options[Number(reply) - 1]?.label : reply?.match(/^other: (.+)$/)?.[1];
     if (!answer?.trim()) throw new ContextError('No valid answer. Nothing recorded.');
     return captureAnswer(root, view, answer, {
-      source: 'human-terminal', by: userInfo().username, session_id: randomUUID(), host: adapter.id,
+      source: 'human-terminal', by: userInfo().username, session_id: randomUUID(), host: adapter?.id ?? null,
     });
   });
 }

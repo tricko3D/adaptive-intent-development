@@ -651,7 +651,7 @@ function cmdImpact(opts) {
 
 function cmdDecision(opts, { terminalPresentation } = {}) {
   const root = projectRoot(opts);
-  const terminal = terminalPresentation?.(root);
+  const terminal = terminalPresentation?.(root) || reportedAgents(root).some((a) => a.agent_type === 'ceo' && !a.stopped_at);
   const [, sub, id] = opts._;
   const run = (fn) => {
     try { return fn(); } catch (e) {

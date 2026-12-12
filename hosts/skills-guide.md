@@ -8,4 +8,8 @@ Use the bundled checker with `node runtime/solo-check.mjs` (resolve the path rel
 
 These reports describe coordination only. They cannot bind a session, prove execution, attach a worker, grant permissions or satisfy evidence gates. Never use them to bypass an integration denial. If registration fails, reconcile the session before continuing delegation.
 
+## Formal decisions
+
+With predictors disabled, freeze each decision with `solo-check decision open <ID>`. Have the human run `solo host present <ID>` in their own interactive terminal using the installed CLI. This works without installing an adapter or switching hosts. Check the recorded outcome before resuming the asker. An existing open packet can be presented directly. Never replay a chat answer as terminal input. Configured predictors require a selected integration.
+
 For setup, inspect existing project instructions and preserve unrelated text. Confirm routing, tracker access, local server access and approved record storage with the human. Leave predictors disabled until configured with consent. Without verified runtime support, keep protected actions and delegated decisions blocked. Never treat a chat reply as a recorded approval. Use explicit supervisor turns when scheduled wake-ups are unavailable.

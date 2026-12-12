@@ -154,6 +154,10 @@ After confirmed exit, run `solo swarm stop codex:engineering` and do the same fo
 
 Reports live in `.agent-dev/ceo/reported-swarm.jsonl`. They appear as `reported` in text and carry `"source": "reported"` in JSON. They grant no tool permissions and provide no proof of work or independence. Only native records and authorized bindings participate in enforcement.
 
+### Formal decisions with skills alone
+
+With the SoloFactory CLI installed and both predictors disabled, the human can run `solo host present D-0001` for an existing frozen packet without selecting a host. The presenter records a human terminal answer with no host attribution. It leaves the host selector and running agents alone. A chat answer remains provisional until the human confirms the choice. Configured predictors require a selected integration.
+
 ## Run a supervised project
 
 The following procedure applies to Codex, OpenCode and Antigravity. Use the same skills and records throughout. Run the commands from a terminal controlled by the human, outside the agent's tool environment. The names and IDs below are examples.

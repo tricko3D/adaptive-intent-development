@@ -62,6 +62,9 @@ export async function hostCommand([command, name, role, assignment, ...extra], c
   if (command === 'launch' && name) return launch(root, adapterFor(hostState(root).host), name, role);
   if (command === 'commit' && name && role) return commitSession(root, name, role);
   if (command === 'bind' && role) return bindSession(root, adapterFor(hostState(root).host), name, role, assignment);
-  if (command === 'present' && name) return terminalDecision(root, adapterFor(hostState(root).host), name);
+  if (command === 'present' && name) {
+    const { host } = hostState(root);
+    return terminalDecision(root, host ? adapterFor(host) : null, name);
+  }
   throw new ContextError(usage);
 }
