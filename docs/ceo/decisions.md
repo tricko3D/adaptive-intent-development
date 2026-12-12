@@ -161,3 +161,15 @@ Why the direction in `direction.md` is what it is. One entry per decision: what 
 - **Corrected:** since 0.14.1, `assign` and `integrate` ran outside the sandbox with git hooks enabled. Hooks kept in the working tree could have run there. The runtime now disables hooks and the file-system monitor in every git command it runs.
 - **Accepted cost:** project commit hooks do not run on operation commits. Required checks run through `solo-check record`.
 - **Verified:** in a live sandboxed session, `git commit` in a worktree and a write to `.git/config` were refused, and `solo operation commit` succeeded.
+
+## D-019 SoloFactory's own failures do not cost a task its attempts
+
+- **Status:** proposed, from DeltaPad's second dispatch, 2026-12-11.
+- **Observed:** B-001's Tech Lead ran `cd <worktree> && solo operation commit`, against its brief, so the command stayed in the sandbox and failed; it reported a missing permission. B-001 could never complete, because F-001.R13 is a measurement only the human can make. Two cancelled assignments, caused by an outdated base, had each cost an attempt.
+- **Choice:**
+  - the hook refuses a worktree command that would stay in the sandbox, and says how to run it;
+  - `cancelled` assignments cost no attempt;
+  - `awaiting-human` releases an item whose only open requirements need the human. It requires everything else verified and committed, costs no attempt and lists the check among the human's decisions.
+- **Also corrected:** B-001's work was planned under `R-20261210-1`, before the operation existed, but its assignments expected `R-B-001`, so no release could ever find its plan. An assignment now continues the single earlier run that planned its features.
+- **Accepted cost:** a CTO could cancel a failed assignment to keep its attempt. The reason is recorded and the rules forbid it; nothing enforces it.
+- **Verified:** in a live sandboxed session, an excluded command left the sandbox alone, with a multi-line message and with `2>&1`; it stayed inside after `cd … &&`, before `&&` or a pipe, and with `$(…)` in an argument.

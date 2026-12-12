@@ -7,6 +7,7 @@ definition_of_done: []
 effort:
   requirement: null # low | medium | high | exceptional
   rationale: null
+  provider: null
   model_id: null
   native_setting: null # actual supported setting, or null if unavailable
   mapping_evidence_ref: null
@@ -28,6 +29,12 @@ authority_ref: null
 review_policy_ref: null
 evidence_refs: []
 actual:
+  host: null
+  adapter_version: null
+  provider: null
+  model_id: null
+  inference: {}
+  session_id: null
   started_at: null
   finished_at: null
   active_wall_clock_seconds: null

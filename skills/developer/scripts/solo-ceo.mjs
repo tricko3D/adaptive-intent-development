@@ -7,7 +7,7 @@ import {
   OUTCOMES_FILE, PACKETS_FILE, PAYLOADS_DIR, PREDICTION_FILES, PREDICTORS_FILE, PREDICTION_STAMPS_FILE, PREDICTOR_INPUTS_DIR, PREDICTOR_SLOTS, RECORD_PATHS_OUTSIDE_PRODUCT,
   REFINED_VISION_FILE, SEVERITIES, STATE_DIR, SWARM_FILE, UsageError, VISION_TARGET, backlogReport, currentRevision, docRevision, evaluateApproval, fileRevision,
   findTable, cell, globToRegExp, headerField, isGitRepository, ledgerRoot, loadLedger, loadLocalIssues, operationState, operationStatus, parseYaml, predictionsFile,
-  readContracts, readFrictionLog, readJsonl, validateProject,
+  readContracts, readFrictionLog, readJsonl, stateFile, validateProject,
 } from './solo-lib.mjs';
 
 export const SOLO_AGENT_TYPES = ['cto', 'product-manager', 'product-analyst', 'qa-lead', 'tech-lead', 'developer', 'reviewer', 'qa-engineer', 'researcher'];
@@ -51,7 +51,7 @@ export const baseAgentType = (t) => String(t ?? '').replace(/^solo:/, '');
 export const baseSkill = (s) => String(s ?? '').trim().replace(/^\//, '').replace(/^solo:/, '').split(/\s/)[0];
 
 function readLog(root, rel) {
-  const abs = join(ceoRoot(root), rel);
+  const abs = stateFile(ceoRoot(root), rel);
   if (!existsSync(abs)) return { items: [], errors: [], text: '' };
   const text = readFileSync(abs, 'utf8');
   return { ...readJsonl(text, rel), text };
@@ -59,7 +59,7 @@ function readLog(root, rel) {
 
 /** Trusted runtime (the hook) or the solo-check command that owns the log: append one JSON record. */
 export function appendLog(root, rel, record) {
-  const abs = join(ceoRoot(root), rel);
+  const abs = stateFile(ceoRoot(root), rel);
   mkdirSync(dirname(abs), { recursive: true });
   const full = { timestamp: new Date().toISOString(), ...record };
   appendFileSync(abs, `${JSON.stringify(full)}\n`);
@@ -90,15 +90,24 @@ export function skillDecision({ callerId, callerType, skill }) {
 /** Agents the hook saw start and stop, with each one's parent. */
 export function swarmState(root) {
   const log = readLog(root, SWARM_FILE);
-  const agents = new Map(); const pending = [];
-  for (const { value: e } of log.items) {
-    if (e.event === 'spawn-requested') { pending.push({ ...e, paired: false }); continue; }
+  const agents = new Map(); const pending = new Map(); const observations = new Map();
+  const edits = [], launches = new Map();
+  for (const [index, { value: e }] of log.items.entries()) {
+    if (e.event === 'launch-requested' && e.launch_id) { launches.set(e.launch_id, e); continue; }
+    if (e.event === 'launch-ended') { launches.delete(e.launch_id); continue; }
+    if (e.event === 'spawn-requested') { pending.set(index, { ...e, request_index: index }); continue; }
+    if (e.event === 'spawn-cancelled') { pending.delete(e.request_index); continue; }
+    if (e.event === 'inference') { observations.set(e.agent_id, e); continue; }
+    if (e.event === 'edit-started' || e.event === 'edit-finished') { edits.push(e); continue; }
     if (e.event === 'started') {
+      pending.delete(e.request_index);
       const known = agents.get(e.agent_id);
       if (known) { known.resumed.push(e.timestamp); known.stopped_at = null; continue; }
       agents.set(e.agent_id, {
         agent_id: e.agent_id, agent_type: baseAgentType(e.agent_type), parent_id: e.parent_id ?? null, parent_type: e.parent_type ?? null,
         started_at: e.timestamp, stopped_at: null, report: null, resumed: [],
+        ...(e.host ? { host: e.host, adapter: e.adapter } : {}),
+        ...(e.launch_id ? { launch_id: e.launch_id, requested: e.requested, profile_hash: e.profile_hash } : {}),
       });
       continue;
     }
@@ -108,8 +117,12 @@ export function swarmState(root) {
     }
   }
   const list = [...agents.values()];
+  for (const agent of list) {
+    const observed = observations.get(agent.agent_id);
+    if (observed) agent.execution = observed;
+  }
   return {
-    agents: list, pending: pending.filter((p) => !p.paired), errors: log.errors,
+    agents: list, pending: [...pending.values()], observations: [...observations.values()], launches: [...launches.values()], edits, errors: log.errors,
     byId: (id) => agents.get(id) ?? null,
     children: (id) => list.filter((a) => a.parent_id === (id ?? null)),
   };
@@ -117,17 +130,13 @@ export function swarmState(root) {
 
 /** Pair a starting agent with the oldest unpaired spawn request for its type, so its parent is known. */
 export function recordAgentStart(root, { agentId, agentType, write = appendLog }) {
-  const log = readLog(root, SWARM_FILE).items.map((x) => x.value);
-  if (log.some((e) => e.event === 'started' && e.agent_id === agentId)) return write(root, SWARM_FILE, { event: 'started', agent_id: agentId, agent_type: agentType });
-  const paired = new Set(log.filter((e) => e.event === 'started' && e.request_index != null).map((e) => e.request_index));
+  const swarm = swarmState(root);
+  const known = swarm.byId(agentId);
   const type = baseAgentType(agentType);
-  let requestIndex = null; let parent = null;
-  log.forEach((e, k) => {
-    if (requestIndex === null && e.event === 'spawn-requested' && baseAgentType(e.child_type) === type && !paired.has(k)) { requestIndex = k; parent = e; }
-  });
+  const parent = swarm.pending.find((p) => baseAgentType(p.child_type) === type && (!known || known.parent_id === (p.parent_id ?? null)));
   return write(root, SWARM_FILE, {
-    event: 'started', agent_id: agentId, agent_type: agentType, request_index: requestIndex,
-    parent_id: parent?.parent_id ?? null, parent_type: parent?.parent_type ?? null,
+    event: 'started', agent_id: agentId, agent_type: agentType, request_index: parent?.request_index ?? null,
+    parent_id: known?.parent_id ?? parent?.parent_id ?? null, parent_type: known?.parent_type ?? parent?.parent_type ?? null,
   });
 }
 
@@ -393,16 +402,20 @@ export const predictorInputFile = (hash) => contentFile(PREDICTOR_INPUTS_DIR, ha
 
 /** Store `text` under its own hash; existing content is never rewritten. */
 export function storeContent(root, rel, text) {
-  const abs = join(ceoRoot(root), rel);
-  if (existsSync(abs)) return rel;
+  const abs = stateFile(ceoRoot(root), rel);
+  if (existsSync(abs)) {
+    if (readFileSync(abs, 'utf8') !== text) throw new ContextError(`Unexpected content at ${rel}`);
+    return rel;
+  }
   mkdirSync(dirname(abs), { recursive: true });
-  writeFileSync(abs, text);
+  writeFileSync(abs, text, { flag: 'wx' });
   return rel;
 }
 
 /** The immutable payload of an opened packet, checked against its hash. */
 export function readPayload(root, hash) {
-  const abs = join(ceoRoot(root), payloadFile(hash));
+  if (!/^sha256:[0-9a-f]{64}$/.test(hash)) throw new ContextError('Invalid payload hash');
+  const abs = stateFile(ceoRoot(root), payloadFile(hash));
   if (!existsSync(abs)) throw new ContextError(`payload ${hash} is missing from ${PAYLOADS_DIR}`);
   const text = readFileSync(abs, 'utf8');
   if (contentHash(text) !== hash) throw new ContextError(`payload ${payloadFile(hash)} does not match its hash; payloads are immutable`);
@@ -458,29 +471,63 @@ export function openDecision(root, id) {
   return { packet, already: false };
 }
 
-/** What the presentation of a packet must look like in AskUserQuestion: same question, same options, the recommendation escape last. */
-export function expectedPresentation(packet) {
+export function decisionView(packet) {
   return {
-    question: packet.question, header: packet.decision,
-    options: [...packet.options.map((o) => ({ label: o.label, description: o.summary })), { label: RECOMMEND_OPTION, description: RECOMMEND_DESCRIPTION }],
+    decision: packet.decision, packet_hash: packet.packet_hash, payload_hash: packet.payload_hash,
+    question: packet.question,
+    options: [...packet.options.map(({ label, summary }) => ({ label, summary })), { label: RECOMMEND_OPTION, summary: RECOMMEND_DESCRIPTION }],
   };
 }
 
-/** Problems with presenting `question` (one AskUserQuestion question) as decision packet `packet`. */
-export function presentationProblems(packet, question, currentHash) {
-  const want = expectedPresentation(packet);
+export function frozenDecision(root, packet) {
+  const current = readDecision(root, packet.decision);
+  if (!current || current.hash !== packet.packet_hash || current.status !== 'open' || current.problems.length || current.presentation.length) {
+    throw new ContextError(`${packet.decision} changed since its packet was opened or is no longer open`);
+  }
+  for (const field of ['kind', 'approval', 'category', 'feature', 'evaluation', 'revises', 'exposure']) {
+    if (canonicalJson(packet[field]) !== canonicalJson(current[field])) {
+      throw new ContextError(`${packet.decision}: ${field} changed since the packet was opened. Revise the proposal and open a new packet.`);
+    }
+  }
+  if (current.approval) {
+    const { kind, target, revision } = current.approval;
+    if (target.includes('..') || /[\\/]/.test(target)) throw new ContextError('Invalid approval target');
+    const actual = currentRevision(ceoRoot(root), kind, target);
+    if (actual !== undefined && actual !== revision) throw new ContextError(`${packet.decision}: approval target changed or is missing`);
+  }
+  const { payload } = readPayload(root, packet.payload_hash);
+  const options = payload.options.map(({ id, label, summary }) => ({ id, label, summary }));
+  if (payload.decision.id !== current.id || payload.decision.revision !== packet.payload_revision || payload.decision.kind !== current.kind
+    || payload.question !== packet.question || payload.question !== current.packet.question || payload.proposal !== current.proposal.text
+    || canonicalJson(options) !== canonicalJson(packet.options)) throw new ContextError(`${current.id}: frozen payload does not match the packet`);
+  return payload;
+}
+
+export function presentationProblems(packet, view, currentHash) {
+  const want = decisionView(packet);
   const problems = [];
   if (currentHash !== packet.packet_hash) problems.push(`${packet.decision} changed since its packet was opened; run "solo-check decision open ${packet.decision}" again`);
-  if (question.multiSelect) problems.push('a decision packet is single-choice (multiSelect: false)');
-  if ((question.question ?? '').trim() !== want.question) problems.push(`the question must read exactly: ${want.question}`);
-  const got = (question.options ?? []).map((o) => ({ label: o.label, description: o.description ?? '' }));
-  if (JSON.stringify(got) !== JSON.stringify(want.options)) problems.push(`the options must be exactly, in order: ${want.options.map((o) => `"${o.label}" (${o.description})`).join('; ')}`);
-  const presented = [question.question, ...(question.options ?? []).filter((o) => o.label !== RECOMMEND_OPTION).flatMap((o) => [o.label, o.description])].join('\n');
+  if (view.decision !== packet.decision) problems.push('wrong decision ID');
+  if (view.multiple) problems.push('a decision packet is single-choice');
+  if ((view.question ?? '').trim() !== want.question) problems.push(`the question must read exactly: ${want.question}`);
+  if (canonicalJson(view.options) !== canonicalJson(want.options)) problems.push(`the options must be exactly, in order: ${want.options.map((o) => `"${o.label}" (${o.summary})`).join('; ')}`);
+  const presented = [view.question, ...view.options.filter((o) => o.label !== RECOMMEND_OPTION).flatMap((o) => [o.label, o.summary])].join('\n');
   const lint = presented.match(RECOMMENDATION_RE);
   if (lint) problems.push(`the presentation must be neutral, but it says "${lint[0]}"`);
   return problems;
 }
 
+export function readyPresentation(root, id, view) {
+  const packet = latestPacket(root, id);
+  if (!packet) throw new ContextError(`${id} has no opened packet; run "solo-check decision open ${id}" first, then "solo decision predict ${id}".`);
+  const current = readDecision(root, id);
+  const problems = presentationProblems(packet, view ?? decisionView(packet), current?.hash);
+  if (problems.length) throw new ContextError(`${id} must be presented exactly as its neutral packet: ${problems.join('; ')}.`);
+  frozenDecision(root, packet);
+  const missing = configuredSlots(root).filter((slot) => !slotAttempts(root, slot, packet.payload_hash).attempts.length);
+  if (missing.length) throw new ContextError(`${id}: the ${missing.join(' and ')} predictor(s) must record a prediction, or their failure, before the human sees the decision. Run "solo decision predict ${id}" on its own first.`);
+  return decisionView(packet);
+}
 
 /** Every dispatch record of one predictor, in order, with its line index for the ordering proof. */
 export const predictionRecords = (root, slot) => readLog(root, predictionsFile(slot)).items.map((x, index) => ({ ...x.value, index }));
@@ -517,24 +564,21 @@ export function predictionTimeline(root) {
   };
 }
 
-/** Trusted runtime only: record the human's answers to decision packets presented through AskUserQuestion. */
-export function captureOutcomes(root, toolInput, toolResponse, meta = {}, write = appendLog) {
-  const answers = { ...(toolInput?.answers ?? {}), ...(toolResponse?.answers ?? {}) };
-  const recorded = [];
-  for (const q of toolInput?.questions ?? []) {
-    if (!DECISION_ID_RE.test(q.header ?? '')) continue;
-    const packet = latestPacket(root, q.header);
-    if (!packet) continue;
-    const answer = answers[q.question];
-    if (answer === undefined) continue;
-    const labels = packet.options.map((o) => o.label);
-    const type = answer === RECOMMEND_OPTION ? 'recommendation-requested' : labels.includes(answer) ? 'choice' : 'other';
-    stampPredictions(root, write);
-    recorded.push(write(root, OUTCOMES_FILE, {
-      decision: q.header, packet_hash: packet.packet_hash, payload_hash: packet.payload_hash ?? null, answer, type, source: 'ask-user-question', session_id: meta.session_id ?? null,
-    }));
+export function captureAnswer(root, view, answer, { source, session_id = null, host, by }, write = appendLog) {
+  const current = readyPresentation(root, view.decision, view);
+  if (!source || !nonEmpty(answer) || current.packet_hash !== view.packet_hash || current.payload_hash !== view.payload_hash) {
+    throw new ContextError(`${view.decision}: invalid answer or stale presentation`);
   }
-  return recorded;
+  const packet = latestPacket(root, view.decision);
+  if (packetAnswer(packet, outcomes(root), loadLedger(root)).answer || delegatedLog(root).some((r) =>
+    r.type === 'decided' && r.decision === view.decision && r.packet_hash === view.packet_hash)) {
+    throw new ContextError(`${view.decision} is already answered or decided`);
+  }
+  const type = answer === RECOMMEND_OPTION ? 'recommendation-requested' : packet.options.some((o) => o.label === answer) ? 'choice' : 'other';
+  stampPredictions(root, write);
+  return write(root, OUTCOMES_FILE, {
+    decision: view.decision, packet_hash: view.packet_hash, payload_hash: view.payload_hash ?? null, answer, type, source, session_id, host, by,
+  });
 }
 
 /** Whether `id`'s current packet has an answer or a delegated decision, so a prediction now would not be prospective. */
@@ -560,7 +604,7 @@ function slotResult(root, slot, packet, outcome, decisionExclusion, timeline) {
   return {
     status: 'ok', attempts: attempts.length, selected: ok.selected, probabilities: probs, probability_kind: ok.probability_kind ?? null,
     p_selected: probs ? probs[ok.selected] ?? null : null, confidence: ok.confidence ?? null, confidence_kind: ok.confidence_kind ?? null,
-    model: ok.model ?? null, config: ok.config ?? null, cohort: ok.cohort ?? null, telemetry: ok.telemetry ?? null, harness: ok.harness ?? null,
+    execution: ok.execution ?? null, model: ok.model ?? null, config: ok.config ?? null, cohort: ok.cohort ?? null, telemetry: ok.telemetry ?? null, harness: ok.harness ?? null,
     predicted_at: ok.timestamp, stamped_at: stampedAt,
     correct: actual !== null ? ok.selected === actual : null,
     p_actual: actual !== null && probs ? probs[actual] ?? 0 : null,
@@ -741,7 +785,7 @@ export function calibrationReport(root, { level = CONFIDENCE_LEVEL_DEFAULT, cuto
     }
     predictors[slot] = {
       availability: availability(root, slot), eligible: eligible.length, counted: counted.length, missing,
-      cohorts: [...groupBy(counted, (e) => e.cohort)].map(([cohort, entries]) => ({ cohort, model: entries[0].model, config: entries[0].config, ...summarize(entries) })),
+      cohorts: [...groupBy(counted, (e) => e.cohort)].map(([cohort, entries]) => ({ cohort, execution: entries[0].execution, model: entries[0].model, config: entries[0].config, ...summarize(entries) })),
     };
   }
   const pairs = groupBy(eligible.filter((r) => slots.every((s) => r.predictions[s].counts)), (r) => slots.map((s) => r.predictions[s].cohort).join(' | '));
@@ -773,7 +817,7 @@ export function calibrationReport(root, { level = CONFIDENCE_LEVEL_DEFAULT, cuto
 }
 
 
-export const PREDICT_TRANSPORTS = ['claude', 'command', 'http'];
+export const PREDICT_TRANSPORTS = ['host', 'claude', 'command', 'http'];
 export const MAX_PREDICT_TIMEOUT_SECONDS = 300;
 
 /**
@@ -796,7 +840,10 @@ export function predictorConfig(root) {
     if (!PREDICT_TRANSPORTS.includes(c.transport)) mine.push(`transport must be one of ${PREDICT_TRANSPORTS.join(', ')}`);
     const timeout = c.timeout_seconds;
     if (typeof timeout !== 'number' || timeout <= 0 || timeout > MAX_PREDICT_TIMEOUT_SECONDS) mine.push(`timeout_seconds must be a number from 1 to ${MAX_PREDICT_TIMEOUT_SECONDS}`);
-    if (c.transport === 'claude' && !nonEmpty(c.model)) mine.push('a claude predictor names its model');
+    if (['host', 'claude'].includes(c.transport) && !nonEmpty(c.model)) mine.push('a host predictor names its model');
+    for (const field of ['host', 'provider', 'model_id']) {
+      if (c[field] !== undefined && !nonEmpty(c[field])) mine.push(`${field} must be a non-empty string`);
+    }
     if (c.transport === 'command' && (!Array.isArray(c.command) || !c.command.length || c.command.some((x) => !nonEmpty(String(x ?? ''))))) mine.push('a command predictor lists its command as [program, arg, ...]');
     if (c.transport === 'http' && !/^https?:\/\//.test(String(c.url ?? ''))) mine.push('an http predictor names its url (http:// or https://)');
     if (c.headers !== undefined && c.headers !== null && (typeof c.headers !== 'object' || Array.isArray(c.headers) || Object.values(c.headers).some((v) => !/^[A-Z_][A-Z0-9_]*$/.test(String(v))))) {
@@ -982,7 +1029,7 @@ export function refTips(root) {
 }
 
 /** Trusted runtime only: record the commits an agent's command created, by comparing branch tips before and after it. */
-export function recordAgentCommits(root, before, { startedAt, session_id = null, agent_id = null, agent_type = null, command = '', write = appendLog }) {
+export function recordAgentCommits(root, before, { startedAt, session_id = null, agent_id = null, agent_type = null, command = '', write = appendLog, execution }) {
   const after = refTips(root);
   const fresh = after.filter((t) => !before.includes(t));
   if (!fresh.length) return [];
@@ -991,7 +1038,7 @@ export function recordAgentCommits(root, before, { startedAt, session_id = null,
   const since = Math.floor(Date.parse(startedAt) / 1000) - 5;
   const known = new Set(readLog(root, AGENT_COMMITS_FILE).items.map((x) => x.value.sha));
   return out.split('\n').filter(Boolean).map((l) => l.split(' ')).filter(([sha, ct]) => Number(ct) >= since && !known.has(sha))
-    .map(([sha]) => write(root, AGENT_COMMITS_FILE, { sha, session_id, agent_id, agent_type: agent_type ? baseAgentType(agent_type) : null, command: command.slice(0, 200) }));
+    .map(([sha]) => write(root, AGENT_COMMITS_FILE, { sha, session_id, agent_id, agent_type: agent_type ? baseAgentType(agent_type) : null, command: command.slice(0, 200), execution }));
 }
 
 function featureSourceGlobs(root) {
@@ -1044,7 +1091,9 @@ export function provenanceReport(root, { since = null } = {}) {
         || defects.some((d) => d.feature_id === id && Date.parse(d.timestamp) <= Date.parse(at) && Date.parse(at) - Date.parse(d.timestamp) < 14 * 86400000));
       classification = tag.startsWith('experiment') ? 'voluntary' : tag.startsWith('correction') ? 'corrective' : nearDefect ? 'suspected-corrective' : 'unclassified';
     }
-    commits.push({ sha, at, author, by, classification, product_files: product.length, co_authored: Boolean(String(coauthors ?? '').trim()) });
+    const recorded = agent.get(sha);
+    commits.push({ sha, at, author, by, classification, product_files: product.length, co_authored: Boolean(String(coauthors ?? '').trim()),
+      ...(recorded?.execution ? { execution: recorded.execution, source: recorded.source ?? 'observed-command', agent_id: recorded.agent_id } : {}) });
   }
   const count = (pred) => commits.filter(pred).length;
   return {

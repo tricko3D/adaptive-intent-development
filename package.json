@@ -1,6 +1,6 @@
 {
   "name": "solofactory",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "SoloFactory: the solo command-line tool for validating SoloFactory project records and recording the human's approvals.",
   "private": true,
   "type": "module",
@@ -9,16 +9,22 @@
   },
   "files": [
     "bin/solo.mjs",
-    "runtime/solo-check.mjs",
-    "runtime/solo-ceo.mjs",
-    "runtime/solo-lib.mjs"
+    "docs/hosts.md",
+    "docs/ceo/decisions.md",
+    "runtime",
+    "hosts",
+    "agents",
+    "playbook",
+    "templates",
+    "skills/*/SKILL.md"
   ],
   "engines": {
     "node": ">=26"
   },
   "scripts": {
     "test": "node --test \"tests/*.test.mjs\"",
-    "check": "node scripts/sync.mjs --check"
+    "check": "node scripts/sync.mjs --check",
+    "probe": "node scripts/probe-hosts.mjs"
   },
   "repository": {
     "type": "git",

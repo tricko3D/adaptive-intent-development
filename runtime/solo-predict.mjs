@@ -4,12 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ContextError, PREDICTOR_SLOTS, predictionsFile } from './solo-lib.mjs';
 import {
-  appendLog, canonicalJson, contentHash, latestPacket, packetSettled, predictorConfig, predictorInputFile, readDecision, readPayload, slotAttempts,
+  appendLog, canonicalJson, contentHash, frozenDecision, latestPacket, packetSettled, predictorConfig, predictorInputFile, readDecision, slotAttempts,
   stampPredictions, storeContent,
 } from './solo-ceo.mjs';
 
 export const PREDICT_PROTOCOL = 'solo-predict/1';
-export const CLAUDE_ADAPTER = 'solo-claude/1';
 export const SIGNAL_KINDS = ['native', 'self-reported'];
 export const RESPONSE_STATUSES = ['ok', 'error', 'incompatible'];
 const TELEMETRY_COUNTS = ['input_tokens', 'output_tokens'];
@@ -75,22 +74,19 @@ export function validateResponse(response, payload, payloadHash) {
 /** Which slot, model, version, configuration, task and context policy produced a prediction; predictions are only ever compared within one. */
 export function cohortOf(slot, transport, prediction, payload) {
   return contentHash(canonicalJson({
-    slot, transport, model: prediction.model, config: prediction.config ?? null, task: payload.task?.version ?? null, context_policy: payload.context_policy ?? null,
+    slot, transport, execution: prediction.execution ?? null, model: prediction.model, config: prediction.config ?? null, task: payload.task?.version ?? null, context_policy: payload.context_policy ?? null,
   })).slice(0, 'sha256:'.length + 16);
 }
 
-const ISOLATED_ENV_DROP = /^(CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|CLAUDE_PLUGIN_DATA|CLAUDE_ENV_FILE|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT)$/;
-const isolatedEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !ISOLATED_ENV_DROP.test(k)));
-
 /** Run a program with `input` on stdin in an empty directory of its own, so the project is never its working context. */
-function run(program, args, input, timeoutMs) {
+export function run(program, args, input, timeoutMs, env) {
   const cwd = mkdtempSync(join(tmpdir(), 'solo-predict-'));
   return new Promise((resolvePromise) => {
     let stdout = ''; let stderr = ''; let timedOut = false; let settled = false;
     const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); rmSync(cwd, { recursive: true, force: true }); resolvePromise(r); };
-    let child;
-    try { child = spawn(program, args, { cwd, env: isolatedEnv(), stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { done({ error: e.message }); return; }
-    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs);
+    let child; let timer;
+    try { child = spawn(program, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { done({ error: e.message }); return; }
+    timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs);
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (e) => done({ error: e.message }));
@@ -102,9 +98,9 @@ function run(program, args, input, timeoutMs) {
 
 const parseJson = (text) => { try { return { value: JSON.parse(text) }; } catch (e) { return { problem: `the response is not JSON: ${e.message}` }; } };
 
-async function callCommand(cfg, body, timeoutMs) {
+async function callCommand(cfg, body, timeoutMs, env) {
   const [program, ...args] = cfg.command.map(String);
-  const r = await run(program, args, body, timeoutMs);
+  const r = await run(program, args, body, timeoutMs, env);
   if (r.timedOut) return { status: 'timeout' };
   if (r.error) return { status: 'unavailable', errors: [r.error] };
   if (r.code !== 0) return { status: 'unavailable', errors: [`exited ${r.code}: ${r.stderr.slice(-TAIL)}`] };
@@ -118,92 +114,52 @@ async function callHttp(cfg, body, timeoutMs) {
     if (process.env[variable] === undefined) return { status: 'unavailable', errors: [`environment variable ${variable} for header ${name} is not set`] };
     headers[name] = process.env[variable];
   }
-  let res;
-  try { res = await fetch(cfg.url, { method: 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs) }); } catch (e) {
+  let res, text;
+  try {
+    res = await fetch(cfg.url, { method: 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs) });
+    text = await res.text();
+  } catch (e) {
     return e.name === 'TimeoutError' ? { status: 'timeout' } : { status: 'unavailable', errors: [e.cause?.message ?? e.message] };
   }
-  const text = await res.text();
   const parsed = parseJson(text);
-  if (!res.ok && (parsed.problem || !isObject(parsed.value) || !parsed.value.status)) return { status: 'unavailable', errors: [`HTTP ${res.status}: ${text.slice(-TAIL)}`] };
+  if (!res.ok && !['error', 'incompatible'].includes(parsed.value?.status)) return { status: 'unavailable', errors: [`HTTP ${res.status}: ${text.slice(-TAIL)}`] };
   return parsed.problem ? { status: 'invalid', errors: [parsed.problem] } : { response: parsed.value };
 }
 
-export const CLAUDE_SYSTEM_PROMPT = 'You predict how one particular human will decide. The user message is a JSON decision payload. '
-  + 'Follow its task instruction. Use only the payload: it is everything you know about this human and this decision. '
-  + 'Report "selected" as an option id, "probabilities" with a number for every option id summing to 1, '
-  + 'and "confidence" as a number from 0 to 1: how confident you are in this prediction overall.';
-
-/** The JSON Schema the CEO model must answer in, built from the payload's own option ids. */
-export function claudeSchema(payload) {
-  const ids = payload.options.map((o) => o.id);
-  return {
-    type: 'object', additionalProperties: false, required: ['selected', 'probabilities', 'confidence'],
-    properties: {
-      selected: { type: 'string', enum: ids },
-      probabilities: { type: 'object', additionalProperties: false, required: ids, properties: Object.fromEntries(ids.map((id) => [id, { type: 'number', minimum: 0, maximum: 1 }])) },
-      confidence: { type: 'number', minimum: 0, maximum: 1 },
-    },
-  };
-}
-
-/** The isolated invocation: a fresh session with no tools, settings, plugins, hooks, MCP servers, CLAUDE.md, memory or history. */
-export function claudeArgs(cfg, payload) {
-  return [
-    '-p', '--safe-mode', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence',
-    '--output-format', 'json', '--json-schema', JSON.stringify(claudeSchema(payload)), '--system-prompt', CLAUDE_SYSTEM_PROMPT, '--model', String(cfg.model),
-    ...(cfg.effort ? ['--effort', String(cfg.effort)] : []),
-  ];
-}
-
-const claudeVersion = async () => {
-  const r = await run('claude', ['--version'], '', 10000);
-  return r.code === 0 ? r.stdout.trim() : null;
-};
-
-async function callClaude(cfg, body, payload, timeoutMs) {
-  const args = claudeArgs(cfg, payload);
-  const serialized = canonicalJson({ program: 'claude', args, stdin: body });
-  const [r, version] = await Promise.all([run('claude', args, body, timeoutMs), claudeVersion()]);
-  const input = { serialized };
-  if (r.timedOut) return { status: 'timeout', input };
-  if (r.error) return { status: 'unavailable', errors: [r.error], input };
-  const parsed = parseJson(r.stdout);
-  if (parsed.problem) return { status: r.code === 0 ? 'invalid' : 'unavailable', errors: [r.code === 0 ? parsed.problem : `exited ${r.code}: ${(r.stderr || r.stdout).slice(-TAIL)}`], input };
-  const out = parsed.value;
-  if (out.is_error || !isObject(out.structured_output)) return { status: 'error', errors: [String(out.result ?? out.subtype ?? 'no structured output').slice(-TAIL)], input };
-  const u = out.usage ?? {};
-  const model = Object.values(out.modelUsage ?? {})[0]?.canonicalModel ?? Object.keys(out.modelUsage ?? {})[0] ?? String(cfg.model);
-  return {
-    input,
-    response: {
-      protocol: PREDICT_PROTOCOL, status: 'ok', ...out.structured_output, probability_kind: 'self-reported', confidence_kind: 'self-reported',
-      model: { id: model, version: model },
-      config: { adapter: CLAUDE_ADAPTER, requested_model: String(cfg.model), effort: cfg.effort ?? null, system_prompt: contentHash(CLAUDE_SYSTEM_PROMPT) },
-      metadata: { claude_code_version: version },
-      telemetry: {
-        input_tokens: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0), output_tokens: u.output_tokens ?? 0,
-        latency_ms: out.duration_ms ?? null, cost_usd: out.total_cost_usd ?? null,
-      },
-    },
-  };
-}
-
 /** Send the envelope to one predictor and turn whatever happens into one record; a failure is recorded, never replaced. */
-export async function predictWith(slot, cfg, body, payload, payloadHash) {
+export async function predictWith(slot, cfg, body, payload, payloadHash, adapter) {
+  const env = adapter?.environment?.() ?? process.env;
   const started = performance.now();
   const timeoutMs = cfg.timeout_seconds * 1000;
   let call;
   if (cfg.problems?.length) call = { status: 'unavailable', errors: cfg.problems.map((p) => `configuration: ${p}`) };
-  else if (cfg.transport === 'claude') call = await callClaude(cfg, body, payload, timeoutMs);
-  else if (cfg.transport === 'command') call = await callCommand(cfg, body, timeoutMs);
-  else call = await callHttp(cfg, body, timeoutMs);
+  else if (cfg.host && cfg.host !== adapter?.id) call = { status: 'incompatible', errors: ['Execution host differs from the pinned host'] };
+  else if (cfg.transport === 'command') call = await callCommand(cfg, body, timeoutMs, env);
+  else if (cfg.transport === 'http') call = await callHttp(cfg, body, timeoutMs);
+  else if (!adapter?.predict || (cfg.transport !== 'host' && cfg.transport !== adapter.id)) {
+    call = { status: 'unavailable', errors: [`No isolated ${cfg.host ?? cfg.transport} predictor on ${adapter?.id ?? 'this host'}. No model was substituted.`] };
+  } else {
+    try { call = await adapter.predict(cfg, body, payload, timeoutMs); }
+    catch (error) { call = { status: 'unavailable', errors: [error.message] }; }
+  }
   const latency = Math.round(performance.now() - started);
   const serialized = call.input?.serialized ?? body;
-  const harness = { transport: cfg.transport ?? null, latency_ms: latency, timeout_seconds: cfg.timeout_seconds ?? null, request_sha256: contentHash(body), input: { sha256: contentHash(serialized), stored: call.input ? predictorInputFile(contentHash(serialized)) : null } };
+  const harness = { host: adapter?.id ?? null, adapter: adapter?.version ?? null, transport: cfg.transport ?? null, latency_ms: latency, timeout_seconds: cfg.timeout_seconds ?? null, request_sha256: contentHash(body), input: { sha256: contentHash(serialized), stored: call.input ? predictorInputFile(contentHash(serialized)) : null } };
   if (!call.response) return { record: { predictor: slot, status: call.status, errors: call.errors ?? [], harness }, input: call.input };
   const checked = validateResponse(call.response, payload, payloadHash);
   if (checked.status !== 'ok') return { record: { predictor: slot, status: checked.status, errors: checked.problems ?? [], error: checked.error ?? null, harness }, input: call.input };
   const prediction = checked.prediction;
+  const providers = [call.response.provider, call.response.model.provider, prediction.config?.provider].filter((v) => v != null);
+  if (new Set(providers).size > 1 || providers.some((p) => typeof p !== 'string' || !p.trim())) {
+    return { record: { predictor: slot, status: 'invalid', errors: ['ambiguous provider identity'], harness }, input: call.input };
+  }
+  const provider = providers[0] ?? null;
+  if ((cfg.provider && provider !== cfg.provider) || (cfg.model_id && prediction.model.id !== cfg.model_id)) {
+    return { record: { predictor: slot, status: 'incompatible', errors: ['reported provider or model differs from the pinned identity'], harness }, input: call.input };
+  }
+  prediction.execution = {
+    host: harness.host, adapter: harness.adapter, provider, model: prediction.model, inference: prediction.config ?? null,
+  };
   return { record: { predictor: slot, status: 'ok', ...prediction, cohort: cohortOf(slot, cfg.transport, prediction, payload), harness }, input: call.input };
 }
 
@@ -212,17 +168,17 @@ export async function predictWith(slot, cfg, body, payload, payloadHash) {
  * at once, and record each result in that predictor's own log. A predictor that already succeeded on this payload is
  * not asked again; one that failed may be retried until the human answers. A record written after an answer never counts.
  */
-export async function dispatchPredictions(root, id, { write = appendLog } = {}) {
+export async function dispatchPredictions(root, id, { write = appendLog, adapter } = {}) {
   const packet = latestPacket(root, id);
   if (!packet) throw new ContextError(`${id} has no opened packet; run "solo-check decision open ${id}" first`);
   if (readDecision(root, id)?.hash !== packet.packet_hash) throw new ContextError(`${id} changed since its packet was opened; open it again first`);
   if (!packet.payload_hash) throw new ContextError(`${id} was opened before payloads existed; open it again so it gets one`);
   if (packetSettled(root, packet)) throw new ContextError(`${id} is already answered or decided; a prediction now would not be prospective`);
-  const { payload } = readPayload(root, packet.payload_hash);
+  const payload = frozenDecision(root, packet);
   const body = requestEnvelope(packet.payload_hash, payload);
   const config = predictorConfig(root);
   const due = PREDICTOR_SLOTS.filter((slot) => config.slots[slot] && !slotAttempts(root, slot, packet.payload_hash).ok);
-  const results = await Promise.all(due.map((slot) => predictWith(slot, config.slots[slot], body, payload, packet.payload_hash)));
+  const results = await Promise.all(due.map((slot) => predictWith(slot, config.slots[slot], body, payload, packet.payload_hash, adapter)));
   const records = results.map(({ record, input }) => {
     if (input) storeContent(root, record.harness.input.stored, input.serialized);
     return write(root, predictionsFile(record.predictor), { decision: id, packet_hash: packet.packet_hash, payload_hash: packet.payload_hash, payload_revision: packet.payload_revision, ...record });

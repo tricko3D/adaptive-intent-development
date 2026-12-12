@@ -1,18 +1,28 @@
 // Run with: node --test tests/
+import { BASE_CLAUDE_SETTINGS, soloClaudeSettings, mergeClaudeSettings, trackerSandboxExclusions } from '../runtime/claude-settings.mjs';
+import { adapterFor } from '../hosts/index.mjs';
+import { assignmentScope, prepareLaunch } from '../hosts/launch.mjs';
+import { install } from '../hosts/install.mjs';
+import { handleEvent } from '../runtime/solo-policy.mjs';
+import { commitSession } from '../runtime/solo-provenance.mjs';
+import { provenanceReport } from '../runtime/solo-ceo.mjs';
+import { bindSession, endSession, handover, switchHost } from '../runtime/solo-handover.mjs';
 import { chmodSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  appendFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+  appendFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  SOLO_VERSION, BASE_CLAUDE_SETTINGS, TRACKER_TEMPLATE_VERSION, soloClaudeSettings, docRevision, fileRevision, isTrackerWrite, mergeClaudeSettings, parseYaml,
-  syncGitHubIssues, trackerSandboxExclusions, validateProject,
+  SOLO_VERSION, TRACKER_TEMPLATE_VERSION, docRevision, fileRevision, isTrackerWrite, parseYaml,
+  operationState, syncGitHubIssues, validateProject,
 } from '../runtime/solo-lib.mjs';
+
+process.env.GIT_CONFIG_GLOBAL = devNull;
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECK = join(repo, 'runtime', 'solo-check.mjs');
@@ -1858,7 +1868,7 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
   const currentPfs = (root, f) => JSON.parse(solo(root, 'hash', join(root, '.features', f, 'planned.md'), '--json').stdout).revision;
   const commitAll = (dir, msg) => { gitIn(dir, 'add', '-A'); gitIn(dir, 'commit', '-qm', msg); return gitIn(dir, 'rev-parse', 'HEAD').trim(); };
 
-  function project({ mergeToIntegration = 'yes', concurrency = 2 } = {}) {
+  function project({ mergeToIntegration = 'yes', concurrency = 2, dispatch = 'nested' } = {}) {
     const root = localTracker();
     gitIn(root, 'init', '-q', '-b', 'main');
     write(root, {
@@ -1870,7 +1880,7 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
       '.agent-dev/contracts/C-001.md': CONTRACT('C-001', 'B-001', 'B-002, B-003'),
       '.agent-dev/backlog.yaml': BACKLOG,
       '.agent-dev/mission.md': readFileSync(join(repo, 'templates/mission.md'), 'utf8')
-        .replace('| concurrency | 2 |', `| concurrency | ${concurrency} |`).replace('| merge_to_integration | no |', `| merge_to_integration | ${mergeToIntegration} |`),
+        .replace('| dispatch | nested |', `| dispatch | ${dispatch} |`).replace('| concurrency | 2 |', `| concurrency | ${concurrency} |`).replace('| merge_to_integration | no |', `| merge_to_integration | ${mergeToIntegration} |`),
       'src/README.md': 'app\n',
     });
     rmSync(join(root, '.agent-dev/interop'), { recursive: true, force: true });
@@ -1900,6 +1910,206 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
     commitAll(wt, `${item} evidence`);
     return wt;
   };
+
+  test('a guarded checkout can change only its live assignment, then hands off the same worktree and budget', () => {
+    const root = realpathSync(approved({ dispatch: 'central' }));
+    const codex = adapterFor('codex');
+    switchHost(root, codex);
+    opJson(root, 'assign', '--item', 'B-001');
+    const scope = assignmentScope(root, codex, 'W-1');
+    assert.deepEqual(scope, ['.agent-dev/worktrees/B-001/src/contracts']);
+    assert.ok(codex.launch({}, scope).at(-1).includes('".agent-dev/worktrees/B-001/src/contracts"="write"'));
+    assert.throws(() => bindSession(root, codex, 'reader', 'reviewer', 'W-1'), /cannot own/);
+    bindSession(root, codex, 's1', 'tech-lead', 'W-1');
+    const edit = (file) => handleEvent(root, codex, { cwd: root, kind: 'before', session: 's1', action: { kind: 'edit', paths: [file] } });
+    const path = scope[0] + '/api.ts';
+    assert.deepEqual(edit(path), {});
+    for (const file of ['AGENTS.md', 'ClAuDe.md', 'GEMINI.md', 'opencode.json', 'opencode.jsonc', '.hidden']) {
+      assert.throws(() => edit(scope[0] + '/' + file), /Protected/);
+    }
+    write(root, { '.agent-dev/backlog.yaml': BACKLOG.replace('src/contracts/**', 'src/contracts/**, src/extra/**') });
+    assert.throws(() => edit('.agent-dev/worktrees/B-001/src/extra/new.ts'), /ownership/);
+    write(root, { '.agent-dev/backlog.yaml': BACKLOG });
+    assert.throws(() => edit('src/contracts/api.ts'), /worktree/);
+    assert.throws(() => edit('.agent-dev/worktrees/B-001/src/pricing/api.ts'), /ownership/);
+    assert.throws(() => edit('.agent-dev/worktrees/B-001/.agent-dev/approvals.jsonl'), /Protected/);
+    assert.match(handleEvent(root, codex, { cwd: root, kind: 'stop', session: 's1', message: 'SOLO-REPORT: done — complete' }).block, /reported done/);
+    write(root, { [path]: 'export const price = 1;\n' });
+    endSession(root, 'codex:s1');
+    assert.throws(() => edit(path));
+    const opencode = adapterFor('opencode');
+    assert.throws(() => switchHost(root, opencode), /W-1/);
+    opJson(root, 'release', '--assignment', 'W-1', '--outcome', 'cancelled', '--reason', 'handover');
+    assert.throws(() => switchHost(root, opencode), /Uncommitted/);
+    const wt = join(root, '.agent-dev/worktrees/B-001');
+    const rev = commitAll(wt, 'retain partial work');
+    switchHost(root, opencode);
+    const next = opJson(root, 'assign', '--item', 'B-001');
+    assert.equal(next.assignment.attempt, 1);
+    assert.equal(gitIn(wt, 'rev-parse', 'HEAD').trim(), rev);
+    assert.equal(next.assignment.agent_id, null);
+  });
+
+  test('a pinned launch is bound once, detects model drift, and needs reconciliation after an interruption', () => {
+    const root = realpathSync(approved({ dispatch: 'central' }));
+    const adapter = adapterFor('opencode');
+    install(root, adapter);
+    switchHost(root, adapter);
+    const { assignment: a } = opJson(root, 'assign', '--item', 'B-001');
+    const profile = join(root, 'task-profile.yaml');
+    writeFileSync(profile, 'effort:\n  provider: local\n  model_id: small\n  native_setting: high\n  mapping_evidence_ref: calibration.md\n');
+    const launch = () => prepareLaunch(root, adapter, a.id, profile);
+    const { launch_id } = launch();
+    assert.throws(launch, /already being launched/);
+    const bind = () => bindSession(root, adapter, 'worker', 'tech-lead', a.id);
+    assert.throws(bind, /active launch/);
+    const event = { cwd: root, session: 'worker', launch_id };
+    const observe = (changes = {}) => handleEvent(root, adapter, { ...event, kind: 'inference', provider: 'local', model: 'small', effort: 'high', ...changes });
+    for (const field of ['provider', 'model', 'effort']) {
+      observe({ [field]: 'different' });
+      assert.throws(bind, new RegExp('requested ' + field));
+    }
+    observe();
+    assert.throws(() => bindSession(root, adapter, 'worker', 'ceo'), /active launch/);
+    write(root, { '.agent-dev/backlog.yaml': BACKLOG.replace('src/contracts/**', 'src/contracts/**, src/extra/**') });
+    assert.throws(bind, /ownership changed/);
+    write(root, { '.agent-dev/backlog.yaml': BACKLOG });
+    bind();
+    const action = { kind: 'edit', paths: [a.worktree + '/src/contracts/pricing.ts'] };
+    const edit = (kind, call) => handleEvent(root, adapter, { ...event, action, kind, call });
+    assert.throws(() => observe({ model: 'changed' }), /requested model/);
+    assert.throws(() => edit('before', 'hidden'), /requested model/);
+    observe();
+    edit('before', 'observed');
+    write(root, { [action.paths[0]]: 'export type Money = number;\n' });
+    edit('after', 'observed');
+    assert.throws(() => observe({ provider: 'other' }), /requested provider/);
+    const { commit } = commitSession(root, a.id, 'Matched model');
+    const record = provenanceReport(join(root, a.worktree)).commits.find((c) => c.sha === commit);
+    assert.equal(record.execution.provider, 'local');
+    assert.equal(record.execution.requested.model, 'small');
+    assert.equal(record.execution.launch_id, launch_id);
+    assert.match(record.execution.profile_hash, /^sha256:/);
+    endSession(root, 'opencode:worker');
+    opJson(root, 'release', '--assignment', a.id, '--outcome', 'completed');
+    assert.match(handover(root).blockers.join(' '), /Confirm exit of launch:/);
+    assert.throws(() => switchHost(root, adapterFor('claude')), /Confirm exit/);
+    endSession(root, 'launch:' + launch_id);
+    assert.throws(() => endSession(root, 'launch:' + launch_id), /Unknown/);
+    switchHost(root, adapterFor('claude'));
+  });
+
+  test('one approved mission survives four hosts, an attributed build, independent inspection and integration', () => {
+    const root = realpathSync(approved({ dispatch: 'central' }));
+    const ledger = () => readFileSync(join(root, '.agent-dev/approvals.jsonl'), 'utf8');
+    const before = ledger();
+    const select = (name) => {
+      const adapter = adapterFor(name);
+      switchHost(root, adapter);
+      assert.equal(ledger(), before);
+      assert.equal(solo(root, 'validate').status, 0);
+      return adapter;
+    };
+    select('claude');
+    assert.deepEqual(opJson(root, 'status').dispatchable, ['B-001']);
+    const builder = select('codex');
+    const { assignment: build } = opJson(root, 'assign', '--item', 'B-001');
+    bindSession(root, builder, 'role', 'tech-lead', build.id);
+    const file = 'src/contracts/pricing.ts';
+    const path = build.worktree + '/' + file;
+    const wt = join(root, build.worktree);
+    const event = { cwd: root, session: 'role', action: { kind: 'edit', paths: [path] }, call: 'build' };
+    handleEvent(root, builder, { ...event, kind: 'before' });
+    write(root, { [path]: 'export type Money = number;\n' });
+    handleEvent(root, builder, { ...event, kind: 'after' });
+    const { commit } = commitSession(root, build.id, 'Define Money');
+    const stop = handleEvent(root, builder, { cwd: root, session: 'role', kind: 'stop', message: 'SOLO-REPORT: done — defined Money' });
+    assert.equal(stop.block, null);
+    endSession(root, 'codex:role');
+    opJson(root, 'release', '--assignment', build.id, '--outcome', 'completed');
+
+    const reviewer = select('opencode');
+    const { assignment: review } = opJson(root, 'assign', '--item', 'B-001', '--role', 'review');
+    assert.equal(review.worktree, build.worktree);
+    bindSession(root, reviewer, 'role', 'reviewer', review.id);
+    handleEvent(root, reviewer, { ...event, kind: 'before', action: { kind: 'read', path } });
+    assert.throws(() => handleEvent(root, reviewer, { ...event, kind: 'before' }), /Only new role drafts/);
+    const check = solo(wt, 'record', '--run', review.run_id, '--check', 'contract', '--json', '--', process.execPath, '-e',
+      "require('node:assert/strict').equal(require('node:fs').readFileSync('src/contracts/pricing.ts', 'utf8').trim(), 'export type Money = number;')");
+    assert.equal(check.status, 0, check.stderr);
+    const evidence = JSON.parse(check.stdout).file;
+    const record = JSON.parse(readFileSync(join(wt, evidence)));
+    assert.equal(record.revision, commit);
+    assert.equal(record.status, 'passed');
+    commitAll(wt, 'Record independent contract check');
+    endSession(root, 'opencode:role');
+    opJson(root, 'release', '--assignment', review.id, '--outcome', 'completed', '--evidence', evidence);
+
+    const operator = select('antigravity');
+    assert.equal(opJson(root, 'integrate', '--item', 'B-001').integrated, true);
+    bindSession(root, operator, 'role', 'product-manager');
+    const status = handleEvent(root, operator, { kind: 'context', cwd: root, session: 'role' });
+    assert.match(status.context, /product-manager/);
+    assert.equal(gitIn(root, 'show', 'solo/integration:' + file), 'export type Money = number;\n');
+    assert.equal(JSON.parse(gitIn(root, 'show', 'solo/integration:' + evidence)).revision, commit);
+    endSession(root, 'antigravity:role');
+    select('claude');
+    const final = opJson(root, 'status');
+    assert.deepEqual(final.dispatchable, ['B-002', 'B-003']);
+    assert.deepEqual(operationState(root).assignments.map((a) => a.agent_id), ['codex:role', 'opencode:role']);
+    assert.equal(provenanceReport(wt).commits.find((c) => c.sha === commit).agent_id, 'codex:role');
+  });
+
+  for (const host of ['codex', 'opencode', 'antigravity']) test(`${host} supervised provenance follows observed edits and rejects mixed authorship`, () => {
+    const root = realpathSync(approved({ dispatch: 'central' }));
+    const adapter = adapterFor(host);
+    switchHost(root, adapter);
+    const { assignment: a } = opJson(root, 'assign', '--item', 'B-001');
+    bindSession(root, adapter, 'worker', 'tech-lead', a.id);
+    const file = 'src/contracts/index.ts';
+    const path = a.worktree + '/' + file;
+    const wt = join(root, a.worktree);
+    const event = (kind, call) => {
+      const hook = kind === 'before' ? 'PreToolUse' : 'PostToolUse';
+      const input = {
+        codex: { hook_event_name: hook, tool_name: 'apply_patch', session_id: 'worker', cwd: root, tool_use_id: call,
+          tool_input: { command: `*** Begin Patch\n*** Add File: ${path}\n+work\n*** End Patch` } },
+        opencode: { kind, tool: 'write', sessionID: 'worker', directory: root, callID: call, args: { filePath: join(root, path) } },
+        antigravity: { hookEventName: hook, conversationId: 'worker', cwd: root, workspacePaths: [root],
+          toolCall: { id: call, name: 'write_file', args: { Path: join(root, path) } } },
+      }[host];
+      return handleEvent(root, adapter, adapter.normalize(input, root));
+    };
+    const scope = handleEvent(root, adapter, { kind: 'context', cwd: root, session: 'worker', model: 'test-model' });
+    assert.match(scope.context, /Assignment W-1: contract work/);
+    assert.match(scope.context, /Only the operator/);
+    assert.throws(() => event('after', 'fake'), /Unmatched/);
+    event('before', 'a1');
+    write(root, { [path]: 'work\n' });
+    assert.throws(() => commitSession(root, a.id, 'early'), /no matching/);
+    event('after', 'a1');
+    assert.throws(() => event('after', 'a1'), /Unmatched/);
+    write(root, { [path]: 'work and an unobserved change\n' });
+    assert.throws(() => commitSession(root, a.id, 'mixed'), /Unobserved/);
+    assert.equal(gitIn(wt, 'diff', '--cached', '--name-only'), '');
+    write(root, { [path]: 'work\n' });
+    if (process.platform !== 'win32') {
+      chmodSync(join(root, path), 0o755);
+      assert.throws(() => commitSession(root, a.id, 'executable'), /file mode/);
+      chmodSync(join(root, path), 0o644);
+    }
+    gitIn(wt, 'add', file);
+    assert.throws(() => commitSession(root, a.id, 'staged'), /staged/);
+    assert.equal(gitIn(wt, 'diff', '--cached', '--name-only').trim(), file);
+    gitIn(wt, 'reset', '-q', '--', file);
+    const result = commitSession(root, a.id, 'assigned work');
+    assert.equal(result.commit, gitIn(wt, 'rev-parse', 'HEAD').trim());
+    const change = provenanceReport(wt).commits.find((c) => c.sha === result.commit);
+    assert.equal(change.agent_id, host + ':worker');
+    assert.equal(change.execution.model, 'test-model');
+    assert.equal(change.source, 'observed-edits');
+    assert.equal(change.by, 'agent');
+  });
 
   test('a worker commits only its own open assignment, without running the project\'s hooks', () => {
     const root = approved();
@@ -1941,7 +2151,7 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
     const head = commitAll(root, 'record the contract');
     assert.equal(opJson(root, 'base', '--revision', 'HEAD').commit, head);
     const again = opJson(root, 'assign', '--item', 'B-001').assignment;
-    assert.deepEqual([again.attempt, again.base], [2, head], 'the refused assignment was not recorded');
+    assert.deepEqual([again.id, again.attempt, again.base], ['W-2', 1, head], 'the refused assignment was not recorded, and the cancelled one costs no attempt');
     assert.equal(gitIn(join(root, again.worktree), 'rev-parse', 'HEAD').trim(), head, 'an untouched worktree is brought up to date');
     assert.match(op(root, 'base', '--revision', 'HEAD').stderr, /release the open assignments first/);
   });
@@ -2070,6 +2280,104 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
     assert.match(op(root, 'assign', '--item', 'B-001').stderr, /paused/);
     opJson(root, 'resume');
     assert.match(op(root, 'integrate', '--item', 'B-001').stderr, /merge_to_integration: no/);
+  });
+
+  test('cancelled assignments cost no attempt, however many there are', () => {
+    const root = approved();
+    for (let k = 1; k <= 4; k++) {
+      assert.equal(opJson(root, 'assign', '--item', 'B-001').assignment.attempt, 1);
+      opJson(root, 'release', '--assignment', `W-${k}`, '--outcome', 'cancelled', '--reason', 'outdated copy');
+    }
+    assert.deepEqual(opJson(root, 'status').dispatchable, ['B-001']);
+    assert.equal(JSON.parse(cli(root, 'metrics', '--json').stdout).operation.attempts_per_item['B-001'], 0);
+  });
+
+  test('an item whose only open requirement is the human\'s check waits for them without costing an attempt', () => {
+    const root = approved();
+    write(root, { '.agent-dev/issues/I-0001-frame-time.md': ISSUE('I-0001', { type: 'gap', requirements: 'F-001.R2' }) });
+    commitAll(root, 'track the human check');
+    opJson(root, 'assign', '--item', 'B-001');
+    const contract = join(root, '.agent-dev/worktrees/B-001');
+    write(contract, { 'src/contracts/pricing.ts': 'export type Money = number;\n' });
+    commitAll(contract, 'contract');
+    opJson(root, 'release', '--assignment', 'W-1', '--outcome', 'completed');
+    opJson(root, 'integrate', '--item', 'B-001');
+    write(root, { '.agent-dev/backlog.yaml': readFileSync(join(root, '.agent-dev/backlog.yaml'), 'utf8').replace('requirements: [F-001.R1]', 'requirements: [F-001.R1, F-001.R2]') });
+
+    const { assignment } = opJson(root, 'assign', '--item', 'B-002');
+    const wt = deliver(root, 'B-002', 'F-001', 'F-001.R1', 'src/cart/cart.ts');
+    const verified = join(wt, '.features/F-001/verified.md');
+    const withHumanCheck = (status, issue) => {
+      const text = readFileSync(verified, 'utf8').split('\n').filter((l) => !l.includes('F-001.R2')).join('\n')
+        .replace('| Evidence reference |\n|---|---|---|---|---|---|', '| Evidence reference | Issue |\n|---|---|---|---|---|---|---|');
+      const lines = text.split('\n');
+      const row = lines.findIndex((l) => l.startsWith('| F-001.R1'));
+      if (lines[row].split('|').length === 8) lines[row] += ' |';
+      lines.splice(row + 1, 0, `| F-001.R2 | browser | Needs the human | ${status} | | | ${issue} |`);
+      writeFileSync(verified, lines.join('\n'));
+    };
+    const plan = join(wt, '.agent-dev/runs/R-B-002/plan.yaml');
+    writeFileSync(plan, `${readFileSync(plan, 'utf8')}  - id: s2\n    status: blocked\n    requirement_refs: [F-001.R2]\n    evidence_refs: []\n`);
+    const release = (...args) => op(root, 'release', '--assignment', assignment.id, '--outcome', 'awaiting-human', '--reason', 'measure the frame time in Chrome', ...args);
+
+    withHumanCheck('failed', 'I-0001');
+    commitAll(wt, 'failed check');
+    assert.match(release('--awaiting', 'F-001.R2').stderr, /F-001\.R2 must be "unverified" with a linked issue/);
+    withHumanCheck('unverified', 'I-0001');
+    assert.match(release('--awaiting', 'F-001.R2').stderr, /uncommitted work or records/);
+    commitAll(wt, 'waiting for the human');
+    assert.equal(release().status, 2);
+    assert.match(release('--awaiting', 'F-001.R1').stderr, /F-001\.R1 must be "unverified".*not verified in .*F-001\.R2/);
+    assert.match(release('--awaiting', 'F-002.R1').stderr, /F-002\.R1 is not a requirement of B-002/);
+    const done = release('--awaiting', 'F-001.R2');
+    assert.equal(done.status, 0, done.stderr);
+
+    assert.equal(statusOf(root)['B-002'], 'awaiting-human');
+    const st = opJson(root, 'status');
+    assert.deepEqual(st.dispatchable, ['B-003'], 'nothing is dispatched until the human answers');
+    assert.match(st.human_decisions.find((d) => d.type === 'human-check').message, /F-001\.R2.*measure the frame time in Chrome/);
+    assert.match(solo(root, 'lifecycle').stdout, /human-check: B-002/);
+    const next = opJson(root, 'assign', '--item', 'B-002');
+    assert.equal(next.assignment.attempt, 1);
+    assert.match(next.brief, /The human has now checked F-001\.R2/);
+  });
+
+  test('a feature built before the operation continues its own run', () => {
+    const plan = (id) => ({ [`.agent-dev/runs/${id}/plan.yaml`]: `run_id: ${id}\nmode: full\nstatus: blocked\nselected_scope: [F-001]\nslices:\n  - id: s1\n    status: blocked\n    requirement_refs: [F-001.R1]\n    evidence_refs: []\n` });
+    const assignedRun = (runs) => {
+      const root = approved();
+      write(root, { '.agent-dev/backlog.yaml': readFileSync(join(root, '.agent-dev/backlog.yaml'), 'utf8').replaceAll('    contracts: [C-001]\n', ''), ...Object.assign({}, ...runs.map(plan)) });
+      commitAll(root, 'earlier work');
+      return opJson(root, 'assign', '--item', 'B-002').assignment.run_id;
+    };
+    assert.equal(assignedRun(['R-20261210-1']), 'R-20261210-1');
+    assert.equal(assignedRun(['R-20261210-1', 'R-20261211-1']), 'R-B-002', 'an ambiguous history is not guessed');
+  });
+
+  test('worktree commands that would stay inside the sandbox are refused before they run', () => {
+    const root = approved();
+    const run = (command) => hook(root, 'pre-tool-use', { tool_name: 'Bash', tool_use_id: 'sandbox', tool_input: { command } });
+    for (const command of [
+      'cd .agent-dev/worktrees/B-001 && solo operation commit --item B-001 --message "x"',
+      'solo operation commit --item B-001 --message "x" | tail -5',
+      'solo operation commit --item B-001 --message "x" && git status',
+      'solo operation commit --item B-001 --message "$(cat <<\'EOF\'\nsubject "quoted"\n\nbody\nEOF\n)"',
+      'git status; solo operation assign --item B-001',
+      'cd x\nsolo operation integrate --item B-001',
+    ]) {
+      const r = run(command);
+      assert.equal(r.status, 2, command);
+      assert.match(r.stderr, /only as a command of its own/);
+    }
+    for (const command of [
+      'solo operation commit --item B-001 --message "x"',
+      'solo operation commit --item B-001 --message "a; b && c (d)\n\nCo-Authored-By: X <x@example.com>" 2>&1',
+      'solo operation base --revision HEAD',
+      'solo operation status | head -5',
+      'cd x && solo operation commit --help',
+      'grep -rn "solo operation commit" playbook | head',
+      'cat > note.md <<\'EOF\'\nsolo operation commit --item X\nEOF',
+    ]) assert.equal(run(command).status, 0, command);
   });
 
   test('records are validated: envelope, contracts, backlog shape and cycles, and the operation log', () => {

@@ -43,16 +43,16 @@ With `pause`, `resume` or `status` as the argument, run `solo-check operation <t
 
 ### Before the first turn
 
-Run `solo-check validate` and `solo-check operation status --json`. Report an unapproved mission, an invalid backlog or invalid records to the human with the fix; dispatch nothing until the mission is approved. Check the host: in Claude Code, Tech Leads are background subagents and nesting follows `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`; if they cannot start agents, the mission's `dispatch` must be `central`, so raise it as a decision if it is not.
+Run `solo-check validate` and `solo-check operation status --json`. Report an unapproved mission, an invalid backlog or invalid records to the human with the fix; dispatch nothing until the mission is approved. Check the [execution guide](references/host.md). When the host cannot safely nest workers, the approved mission must use central dispatch. Escalate a mismatch before dispatch.
 
 ### Each turn
 
 A turn runs when you start, when an agent's completion notification arrives, when the human writes, and when the fallback timer fires. Read `solo-check operation status --json`, then:
 
-1. **Stopped assignments.** For each `stopped` assignment, read its report and its worktree: commits, run plan, VFS, check records, validation. Release a `done` that the evidence supports as `completed` (`operation release`); otherwise challenge, redirect, assist or replace it as the supervision rules say, recording each action with `operation note`. Route `blocked` reports: fix friction, assign a Reviewer or helper, or queue the decision or access request.
-2. **Stalled assignments.** Probe each `stalled` assignment by its artifacts, then `SendMessage` its Tech Lead with what its evidence shows; replace it on the next turn if it is still silent.
+1. **Stopped assignments.** For each `stopped` assignment, read its report and its worktree: commits, run plan, VFS, check records, validation. Release a `done` that the evidence supports as `completed` (`operation release`), or as `awaiting-human` when only checks the human must perform remain; otherwise challenge, redirect, assist or replace it as the supervision rules say, recording each action with `operation note`. Route `blocked` reports: fix friction, assign a Reviewer or helper, or queue the decision or access request.
+2. **Stalled assignments.** Probe each `stalled` assignment by its artifacts, then contact its Tech Lead through the manager channel with what its evidence shows; replace it on the next turn if it is still silent.
 3. **Integrate.** For each item in `integrate`, run `operation integrate --item <id>`. On a conflict or an invalid merge, assign the item with `--role integration`.
-4. **Dispatch.** For each item in `dispatch`, then each in `refinement_candidates`, run `solo operation assign --item <id>` as a command of its own (it must leave the sandbox to create the worktree; see the operation rules) (`--role refinement` for the latter), start a background agent of the matching type with exactly the printed brief (`tech-lead` for feature, contract and integration work, `reviewer` for a review assignment, `product-analyst` for refinement), and record its agent ID with `operation attach`.
+4. **Dispatch.** For each item in `dispatch`, then each in `refinement_candidates`, run `solo operation assign --item <id>` as a command of its own (see the execution guide) (`--role refinement` for the latter), start an isolated worker of the matching type with exactly the printed brief (`tech-lead` for feature, contract and integration work, `reviewer` for a review assignment, `product-analyst` for refinement), and record its agent ID with `operation attach`.
 5. **Changed intent.** Release every `invalidated` assignment as `cancelled`, citing the superseded record. Its work and counters stay on the branch for the next attempt.
 6. **Decisions.** When `human_decisions` changed since you last reported, report them once: each decision, why it matters, the items it blocks and the command or decision ID that records it. Keep everything they do not block moving.
 7. **Next wake.** End the turn with a short report.

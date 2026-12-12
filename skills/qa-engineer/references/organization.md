@@ -50,7 +50,7 @@ If the host cannot isolate an independent role, label the result degraded and bl
 
 ## Delegation
 
-- **Who delegates.** Only managers start agents, in a fixed tree that the runtime enforces (`SPAWN_TABLE` in `../scripts/solo-ceo.mjs`; the plugin hook refuses any other spawn):
+- **Who delegates.** Only managers start agents, in a fixed tree that the runtime enforces (`SPAWN_TABLE` in `../scripts/solo-ceo.mjs`; the integration checks each supported spawn):
 
   ```text
   human
@@ -62,10 +62,10 @@ If the host cannot isolate an independent role, label the result degraded and bl
      └─ researcher
   ```
 
-  Developers, Reviewers, QA Engineers, Product Analysts, QA Leads and researchers never start agents. When the human invokes a role directly (`/solo:tech-lead`, for example), their session holds that role and starts what the role may start.
+  Developers, Reviewers, QA Engineers, Product Analysts, QA Leads and researchers never start agents. When the human invokes a role directly (a Tech Lead, for example), their session holds that role and starts what the role may start.
 - **Bounded depth.** The tree is three levels below the human's session at most. A deeper tree is a change to the runtime's table and to the host's nesting limit together, never an agent's choice. With `dispatch: central`, Tech Leads start no agents either and report the review or help they need to the CTO.
 - **Role handoff is not delegation.** The CEO never takes a manager's role in its own context; it starts or resumes the manager. Only the `accept` capability runs in the main session, because acceptance is the human's.
-- **How managers wait.** Claude Code delivers a background agent's completion to the main session, not to the agent that started it, and only the main session can schedule wake-ups. So the CTO starts Tech Leads in the background and the CEO forwards each completion to the CTO with one line, using the agent tree the hook records (`solo-check swarm --agent`), and keeps the operation's heartbeat. The Product Manager and Tech Leads start their children as foreground waves, several at once, and judge every result before the next wave.
+- **How managers wait.** Follow the execution guide for notifications and scheduling. A manager judges each result before starting the next wave. Never assume a silent worker finished.
 - **For a reason.** Delegate for parallel work, independent review, a separate context or a narrower permission scope, never because a role name exists. Record the reason and count the delegated work's full cost.
 - **Authority only narrows.** A delegation brief (see `adaptive-harness.md`, Dispatch) passes on part of the delegator's authority and never more: scope, owned paths, approved limits, evidence destinations and the done condition.
 

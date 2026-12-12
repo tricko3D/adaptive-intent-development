@@ -3,44 +3,18 @@
 // shared files. Edit playbook/, templates/ and runtime/, then run: node scripts/sync.mjs
 // `node scripts/sync.mjs --check` writes nothing and fails if anything is stale or broken.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { SOLO_VERSION, BASE_CLAUDE_SETTINGS, MIN_NODE_MAJOR, TRACKER_TEMPLATE_VERSION, parseYaml } from '../runtime/solo-lib.mjs';
+import { common, skills, localize } from '../hosts/catalog.mjs';
+import { artifacts } from '../hosts/install.mjs';
+import { adapters } from '../hosts/index.mjs';
+import { BASE_CLAUDE_SETTINGS } from '../runtime/claude-settings.mjs';
+import { SOLO_AGENT_TYPES } from '../runtime/solo-ceo.mjs';
+import { SOLO_VERSION, MIN_NODE_MAJOR, TRACKER_TEMPLATE_VERSION, parseYaml } from '../runtime/solo-lib.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
-
-// Every skill reads the contract, which pulls in the adaptive-harness policy.
-// Those two documents name the templates and scripts in `common`.
-const common = {
-  references: ['contract.md', 'adaptive-harness.md', 'organization.md'],
-  assets: ['friction.csv', 'run-metrics.json', 'harness-mechanisms.yaml', 'task-execution-profile.yaml',
-    'approval-record.json', 'run-event.json', 'architecture-rules.yaml', 'claude-settings.json', 'issue.md', 'feature-issue.md',
-    'refined-vision.md', 'decision-record.md', 'delegation.yaml'],
-  scripts: ['solo-lib.mjs', 'solo-ceo.mjs', 'solo-check.mjs'],
-};
-
-// userOnly: the skill must carry `disable-model-invocation: true`; every other skill must not.
-// role: the sentence a role skill's body must start with, right after its frontmatter.
-const skills = {
-  'setup': { userOnly: true, assets: ['predictors.yaml', 'issue-tracker-local.md', 'issue-tracker-github.md', 'issue-tracker-gitlab.md', 'domain.md'] },
-  'ceo': { role: 'You are the CEO.', references: ['operation.md'], assets: ['refined-vision.md', 'decision-record.md', 'delegation.yaml', 'predictors.yaml', 'mission.md', 'backlog.yaml', 'contract.md'] },
-  'product-manager': { role: 'You are the Product Manager.', references: ['operation.md'], assets: ['refined-vision.md', 'decision-record.md', 'mission.md', 'backlog.yaml', 'contract.md', 'feature-index.md'] },
-  'product-analyst': { role: 'You are a Product Analyst.', assets: ['decision-record.md', 'planned-feature-spec.md', 'verified-feature-spec.md', 'feature-index.md', 'run-config.yaml'] },
-  'qa-lead': { role: 'You are the QA Lead.', assets: ['decision-record.md', 'verification-strategy.md', 'replay-manifest.yaml'] },
-  'cto': { role: 'You are the CTO.', references: ['operation.md'], assets: ['decision-record.md', 'mission.md', 'backlog.yaml', 'contract.md'] },
-  'tech-lead': { role: 'You are a Tech Lead.', references: ['rationalizations.md', 'build.md', 'operation.md'], assets: ['decision-record.md', 'run-plan.yaml', 'run-config.yaml', 'replay-manifest.yaml', 'mission.md', 'backlog.yaml', 'contract.md'] },
-  'developer': { role: 'You are a Developer.', references: ['rationalizations.md', 'build.md'], assets: ['run-config.yaml', 'replay-manifest.yaml'] },
-  'reviewer': { role: 'You are an independent Reviewer.', references: ['rationalizations.md'] },
-  'qa-engineer': { role: 'You are a QA Engineer.', assets: ['replay-manifest.yaml'] },
-  'accept': { assets: ['run-plan.yaml', 'decision-record.md'] },
-  'tdd': { references: ['rationalizations.md'] },
-  'maintain-feature-map': { assets: ['feature-index.md', 'verified-feature-spec.md'] },
-  'interop-tools': { assets: ['interop-tool.yaml'] },
-  'platform-engineer': { role: 'You are a Platform Engineer.', userOnly: true },
-  'audit-harness': { userOnly: true },
-};
 
 // Backticked hyphenated words in SKILL.md that are not skill names.
 const notSkills = new Set(['solo-check', 'approval-status', 'long-running', 'timed-out', 'in-progress', 'disable-model-invocation', 'interop-invocation',
@@ -55,10 +29,6 @@ const ROLE_SECTIONS = ['Mission and responsibilities', 'Delegated authority', 'O
 
 const sources = { assets: 'templates', scripts: 'runtime', references: 'playbook' };
 const errors = [];
-
-// Repo-root paths become paths relative to the skill's references/ folder.
-const localize = (text) =>
-  text.replace(/\bplaybook\//g, '').replace(/\btemplates\//g, '../assets/').replace(/\bruntime\//g, '../scripts/');
 
 const linkTargets = (text) => [...text.matchAll(/\]\(([^)\s]+)\)/g)]
   .map((m) => m[1])
@@ -76,7 +46,7 @@ for (const f of ['package.json', '.claude-plugin/plugin.json']) {
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 if (pkg.engines?.node !== `>=${MIN_NODE_MAJOR}`) errors.push(`package.json: engines.node must be ">=${MIN_NODE_MAJOR}" to match MIN_NODE_MAJOR in runtime/solo-lib.mjs`);
 for (const f of [...Object.values(pkg.bin ?? {}), ...(pkg.files ?? [])]) {
-  if (!existsSync(join(root, f))) errors.push(`package.json names missing file ${f}`);
+  if (!(f === 'skills/*/SKILL.md' ? Object.keys(skills).every((n) => existsSync(join(root, 'skills', n, 'SKILL.md'))) : existsSync(join(root, f)))) errors.push(`package.json names missing file ${f}`);
 }
 
 // Templates must parse, so agents start from valid records.
@@ -90,7 +60,7 @@ for (const f of readdirSync(join(root, 'templates'))) {
 }
 
 if (!isDeepStrictEqual(JSON.parse(readFileSync(join(root, 'templates/claude-settings.json'), 'utf8')), BASE_CLAUDE_SETTINGS)) {
-  errors.push('templates/claude-settings.json differs from BASE_CLAUDE_SETTINGS in runtime/solo-lib.mjs');
+  errors.push('templates/claude-settings.json differs from BASE_CLAUDE_SETTINGS in runtime/claude-settings.mjs');
 }
 for (const f of readdirSync(join(root, 'templates')).filter((n) => n.startsWith('issue-tracker-'))) {
   if (!readFileSync(join(root, 'templates', f), 'utf8').includes(`\nTemplate version: ${TRACKER_TEMPLATE_VERSION}\n`)) {
@@ -125,7 +95,8 @@ for (const [name, extra] of Object.entries(skills)) {
       for (const f of readdirSync(out)) if (!files.includes(f)) errors.push(`unexpected skills/${name}/${kind}/${f}`);
     }
     for (const file of files) {
-      let text = readFileSync(join(root, source, file), 'utf8');
+      const origin = kind === 'references' && file === 'host.md' ? join(root, 'hosts/claude-guide.md') : join(root, source, file);
+      let text = readFileSync(origin, 'utf8');
       if (kind === 'references') text = localize(text);
       const target = join(out, file);
       if (!check) writeFileSync(target, text);
@@ -172,7 +143,7 @@ for (const [name, extra] of Object.entries(skills)) {
 }
 
 const agentsDir = join(root, 'agents');
-const agentNames = new Set(['cto', 'product-manager', 'product-analyst', 'qa-lead', 'tech-lead', 'developer', 'reviewer', 'qa-engineer', 'researcher']);
+const agentNames = new Set(SOLO_AGENT_TYPES);
 const foundAgents = existsSync(agentsDir) ? readdirSync(agentsDir).filter((f) => f.endsWith('.md')) : [];
 for (const n of agentNames) if (!foundAgents.includes(`${n}.md`)) errors.push(`agents/${n}.md is missing; the organization's tree needs it`);
 for (const f of foundAgents) {
@@ -188,6 +159,23 @@ for (const f of foundAgents) {
   for (const s of Array.isArray(meta?.skills) ? meta.skills : []) {
     if (!skills[s]) errors.push(`agents/${f}: preloads unknown skill ${s}`);
     else if (skills[s].userOnly) errors.push(`agents/${f}: preloads ${s}, which is user-invoked only, so Claude Code would skip it`);
+  }
+}
+
+function checkGeneratedLinks(adapter, files) {
+  for (const [file, text] of Object.entries(files)) {
+    if (!file.endsWith('.md') || file.includes('/assets/')) continue;
+    for (const t of linkTargets(text)) {
+      const path = posix.join(posix.dirname(file), t);
+      if (!Object.hasOwn(files, path)) errors.push(`${adapter.id} ${file}: broken generated link ${t}`);
+    }
+  }
+}
+
+if (!errors.length) {
+  for (const adapter of adapters.filter((a) => a.files)) {
+    checkGeneratedLinks(adapter, artifacts(adapter, root));
+    if (adapter.plugin) checkGeneratedLinks(adapter, artifacts(adapter, root, { bundled: true }));
   }
 }
 

@@ -12,7 +12,7 @@ export const STATE_DIR = '.agent-dev';
 export const APPROVALS_FILE = `${STATE_DIR}/approvals.jsonl`;
 export const APPROVAL_USES_FILE = `${STATE_DIR}/approval-uses.jsonl`;
 
-export const SOLO_VERSION = '0.15.0';
+export const SOLO_VERSION = '0.16.0';
 export const FORMAT_VERSION = 1;
 export const MIN_NODE_MAJOR = 26;
 export const FORMAT_FILE = `${STATE_DIR}/solo.json`;
@@ -39,8 +39,6 @@ export const HUMAN_RESOLVED_ISSUE_TYPES = ['decision', 'feature'];
 export const FEATURE_ISSUES_COLUMN = 'Feature issues';
 export const ISSUE_FILE_RE = /^(I-\d{4,})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
 export const TRACKER_TEMPLATE_VERSION = 4;
-export const CLAUDE_SETTINGS_FILE = '.claude/settings.json';
-export const SYNC_ISSUES_COMMAND = 'solo sync-issues';
 export const FRICTION_COLUMNS = ['timestamp', 'event_id', 'run_id', 'feature_id', 'slice_id', 'agent_role', 'stage', 'event_type', 'defect_id',
   'attempt', 'reason', 'evidence_ref', 'human_seconds', 'limitation_id', 'severity'];
 export const FRICTION_HEADER = FRICTION_COLUMNS.join(',');
@@ -60,6 +58,9 @@ export const PREREQUISITE_PROVISIONS = ['exists', 'agent-builds', 'access-reques
 export const CHECK_STATUS = ['passed', 'failed'];
 export const CHECK_RECORD_SUFFIX = '.check.json';
 export const RECORD_PATHS_OUTSIDE_PRODUCT = [STATE_DIR, FEATURES_DIR];
+export const HOST_FILE = `${STATE_DIR}/host.local.json`;
+export const HOST_LOCK = `${HOST_FILE}.lock`;
+export const HOST_NEXT = `${HOST_FILE}.next`;
 export const MISSION_FILE = `${STATE_DIR}/mission.md`;
 export const MISSION_TARGET = 'mission';
 export const REFINED_VISION_FILE = `${STATE_DIR}/refined-vision.md`;
@@ -90,7 +91,8 @@ export const INTEGRATION_WORKTREE = '_integration';
 export const BACKLOG_KINDS = ['feature', 'integration', 'contract'];
 export const BUILD_ROLES = ['feature', 'integration', 'contract'];
 export const ASSIGNMENT_ROLES = [...BUILD_ROLES, 'review', 'refinement'];
-export const RELEASE_OUTCOMES = ['completed', 'blocked', 'failed', 'replaced', 'capped', 'cancelled'];
+export const RELEASE_OUTCOMES = ['completed', 'awaiting-human', 'blocked', 'failed', 'replaced', 'capped', 'cancelled'];
+const OUTCOMES_WITHOUT_ATTEMPT = ['cancelled', 'awaiting-human'];
 export const SUPERVISION_ACTIONS = ['challenge', 'redirect', 'assist', 'note'];
 export const OPERATION_EVENTS = ['assigned', 'attached', 'worker-stopped', 'supervised', 'released', 'integrated', 'integration-failed', 'base-moved', 'paused', 'resumed'];
 export const WORKER_REPORTS = ['done', 'blocked', 'failed'];
@@ -454,8 +456,29 @@ export function ledgerRoot(root) {
   return root;
 }
 
+export function statePath(root, rel) {
+  const parts = rel.split('/');
+  if (parts.shift() !== STATE_DIR || !parts.length || parts.some((s) => !s || s === '.' || s === '..' || /[\\:]/.test(s))) {
+    throw new ContextError('Invalid runtime state path');
+  }
+  let path = join(root, STATE_DIR);
+  for (const part of parts) {
+    const dir = lstatSync(path, { throwIfNoEntry: false });
+    if (dir && !dir.isDirectory()) throw new ContextError(`Unsafe runtime directory for ${rel}`);
+    path = join(path, part);
+  }
+  return path;
+}
+
+export function stateFile(root, rel) {
+  const path = statePath(root, rel);
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (info && (!info.isFile() || info.nlink !== 1)) throw new ContextError(`Unsafe runtime file ${rel}`);
+  return path;
+}
+
 function readLedgerFile(root, file) {
-  const abs = join(ledgerRoot(root), file);
+  const abs = stateFile(ledgerRoot(root), file);
   if (!existsSync(abs)) return { items: [], errors: [] };
   return readJsonl(readFileSync(abs, 'utf8'), file);
 }
@@ -586,7 +609,7 @@ export function citedApprovalIds(value) {
 
 /** Trusted-runtime only: record that `approval` was used. */
 export function consumeApproval(root, approval, details) {
-  appendFileSync(join(ledgerRoot(root), APPROVAL_USES_FILE), JSON.stringify({ approval_id: approval.id, target: approval.target, timestamp: new Date().toISOString(), ...details }) + '\n');
+  appendFileSync(stateFile(ledgerRoot(root), APPROVAL_USES_FILE), JSON.stringify({ approval_id: approval.id, target: approval.target, timestamp: new Date().toISOString(), ...details }) + '\n');
 }
 
 export function newApprovalId(now = new Date()) {
@@ -638,7 +661,7 @@ export function formatProblem(root) {
   if (!Number.isInteger(format) || format < 1) return `${FORMAT_FILE} must be a JSON object with an integer "format" >= 1`;
   if (format > FORMAT_VERSION) {
     return `this project uses SoloFactory record format ${format}, but SoloFactory ${SOLO_VERSION} supports format ${FORMAT_VERSION}. `
-      + 'Update the solo CLI and the Claude Code plugin before working on it.';
+      + 'Update the solo CLI and the host integration before working on it.';
   }
   return null;
 }
@@ -1171,72 +1194,7 @@ const API_WRITE = /(-X\s*|--method[=\s]+)(POST|PATCH|PUT|DELETE)\b|\s(-f|-F|--fi
 
 export const isTrackerWrite = (command) => TRACKER_WRITES.some((re) => re.test(command)) || (API_CALL.test(command) && API_WRITE.test(command));
 
-export const TRACKER_CLI_COMMANDS = {
-  github: ['gh repo view', 'gh label list', 'gh label create', 'gh issue list', 'gh issue view', 'gh issue create', 'gh issue edit', 'gh issue comment', 'gh issue close'],
-  gitlab: ['glab repo view', 'glab label list', 'glab label create', 'glab issue list', 'glab issue view', 'glab issue create', 'glab issue update', 'glab issue note', 'glab issue close'],
-};
-
-/** Commands Claude Code's sandbox must run outside it so the tracker CLI can use the human's login; writes only under autonomous filing. */
-export function trackerSandboxExclusions(kind, filing) {
-  const commands = (TRACKER_CLI_COMMANDS[kind] ?? []).filter((c) => filing === 'autonomous' || !isTrackerWrite(c));
-  if (kind === 'github') commands.push(SYNC_ISSUES_COMMAND);
-  return commands.map((c) => `${c} *`);
-}
-
-const SANDBOX_DENY_WRITE = [APPROVALS_FILE, APPROVAL_USES_FILE, ...HOOK_WRITTEN_FILES];
-export const OPERATION_WORKTREE_COMMANDS = ['solo operation assign', 'solo operation commit', 'solo operation integrate', 'solo operation base'];
-export const BASE_CLAUDE_SETTINGS = {
-  permissions: { deny: [...SANDBOX_DENY_WRITE, ...APPEND_ONLY_FILES].map((f) => `Edit(/${f})`) },
-  sandbox: {
-    enabled: true,
-    allowUnsandboxedCommands: false,
-    excludedCommands: OPERATION_WORKTREE_COMMANDS.map((c) => `${c} *`),
-    filesystem: { denyWrite: SANDBOX_DENY_WRITE },
-  },
-};
-
-/** The Claude Code settings a SoloFactory project needs, given its tracker, filing policy and whether verification runs local servers. */
-export function soloClaudeSettings({ tracker = null, filing = null, localServers = false } = {}) {
-  const settings = structuredClone(BASE_CLAUDE_SETTINGS);
-  const excluded = trackerSandboxExclusions(tracker, filing);
-  settings.sandbox.excludedCommands = [...settings.sandbox.excludedCommands, ...excluded];
-  if (localServers) settings.sandbox.network = { allowLocalBinding: true };
-  return settings;
-}
-
-const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-
-/**
- * Merge `required` into `existing` settings: keeps every existing key, appends missing list entries,
- * and sets required scalars, reporting each existing value it replaced.
- */
-export function mergeClaudeSettings(existing, required) {
-  const changed = [];
-  const merge = (have, want, path) => {
-    const out = { ...have };
-    for (const [k, v] of Object.entries(want)) {
-      const at = path ? `${path}.${k}` : k;
-      if (!(k in out)) out[k] = structuredClone(v);
-      else if (Array.isArray(v) && Array.isArray(out[k])) out[k] = [...out[k], ...v.filter((x) => !out[k].includes(x))];
-      else if (isPlainObject(v) && isPlainObject(out[k])) out[k] = merge(out[k], v, at);
-      else if (JSON.stringify(out[k]) !== JSON.stringify(v)) { changed.push({ key: at, from: out[k], to: v }); out[k] = structuredClone(v); }
-    }
-    return out;
-  };
-  if (!isPlainObject(existing)) throw new ParseError(`${CLAUDE_SETTINGS_FILE} must hold a JSON object`);
-  return { settings: merge(existing, required, ''), changed };
-}
-
-export function projectClaudeSettings(root, { localServers = false } = {}) {
-  const tracker = readIssueTracker(root);
-  const required = soloClaudeSettings({ tracker: tracker.kind?.value ?? null, filing: tracker.filing?.value ?? null, localServers });
-  const file = join(root, CLAUDE_SETTINGS_FILE);
-  let existing = {};
-  if (existsSync(file)) {
-    try { existing = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new ParseError(`${CLAUDE_SETTINGS_FILE} is not valid JSON: ${e.message}`); }
-  }
-  return { file: CLAUDE_SETTINGS_FILE, exists: existsSync(file), ...mergeClaudeSettings(existing, required) };
-}
+export const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 export function readIssueTracker(root) {
   const file = join(root, STATE_DIR, 'issue-tracker.md');
@@ -1562,7 +1520,7 @@ export function syncGitHubIssues(root, { runGh = defaultRunGh } = {}) {
 const NO_REPOSITORY_CODE = ['-c', `core.hooksPath=${devNull}`, '-c', 'core.fsmonitor=false'];
 
 /** Git as the runtime runs it: some callers run outside the host's sandbox, so hooks an agent could have edited never run. */
-function git(root, args) {
+export function git(root, args) {
   return execFileSync('git', [...NO_REPOSITORY_CODE, '-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
 }
 
@@ -1662,6 +1620,10 @@ export function recordCheck(root, { runId, check, command, requirements = [], sl
   if (!RECORD_NAME_RE.test(runId ?? '')) throw new UsageError('--run must be a run ID made of letters, digits, ".", "_" or "-"');
   if (!RECORD_NAME_RE.test(check ?? '')) throw new UsageError('--check must name the check with letters, digits, ".", "_" or "-"');
   if (!Array.isArray(command) || !command.length || command.some((c) => typeof c !== 'string' || c === '')) throw new UsageError('give the command to run after "--"');
+  const evidenceRel = `${STATE_DIR}/evidence/${runId}`;
+  const eventsRel = `${STATE_DIR}/runs/${runId}/events.jsonl`;
+  stateFile(root, eventsRel);
+  statePath(root, `${evidenceRel}/check.log`);
   const tree = gitTreeState(root);
   const started = new Date();
   const run = spawnSync(command[0], command.slice(1), {
@@ -1674,12 +1636,11 @@ export function recordCheck(root, { runId, check, command, requirements = [], sl
   const exitCode = Number.isInteger(run.status) ? run.status : null;
   const status = exitCode === 0 && !timedOut && !run.signal && !startError ? 'passed' : 'failed';
 
-  const evidenceRel = `${STATE_DIR}/evidence/${runId}`;
-  const dir = join(root, evidenceRel);
+  const dir = dirname(statePath(root, `${evidenceRel}/check.log`));
   mkdirSync(dir, { recursive: true });
   const stem = uniqueStem(dir, `${check}-${compactStamp(started)}`);
   const log = Buffer.concat([Buffer.from(`$ ${command.join(' ')}\n--- stdout ---\n`), stdout, Buffer.from('\n--- stderr ---\n'), stderr]);
-  writeFileSync(join(dir, `${stem}.log`), log);
+  writeFileSync(join(dir, `${stem}.log`), log, { flag: 'wx' });
   const record = {
     run_id: runId, check, slice_id: slice, requirement_refs: requirements, command,
     cwd: relative(root, resolve(cwd)).split(sep).join('/') || '.',
@@ -1691,10 +1652,10 @@ export function recordCheck(root, { runId, check, command, requirements = [], sl
     recorded_by: 'solo-check record',
   };
   const file = `${evidenceRel}/${stem}${CHECK_RECORD_SUFFIX}`;
-  writeFileSync(join(root, file), `${JSON.stringify(record, null, 2)}\n`);
-  const runDir = join(root, STATE_DIR, 'runs', runId);
-  mkdirSync(runDir, { recursive: true });
-  appendFileSync(join(runDir, 'events.jsonl'), `${JSON.stringify({
+  writeFileSync(stateFile(root, file), `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
+  const eventsFile = stateFile(root, eventsRel);
+  mkdirSync(dirname(eventsFile), { recursive: true });
+  appendFileSync(eventsFile, `${JSON.stringify({
     timestamp: record.ended_at, run_id: runId, event_type: 'check-result', slice_id: slice, task_id: null, agent_role: null,
     detail: { check, status, exit_code: exitCode, duration_seconds: record.duration_seconds, revision: record.revision, dirty: record.dirty },
     counters: {}, evidence_refs: [file, record.log_ref],
@@ -1977,13 +1938,13 @@ function contractAgreed(contract, ledger) {
 // Operation log
 
 export function readOperationLog(root) {
-  const file = join(root, OPERATION_LOG);
+  const file = stateFile(root, OPERATION_LOG);
   if (!existsSync(file)) return { exists: false, items: [], errors: [] };
   return { exists: true, ...readJsonl(readFileSync(file, 'utf8'), OPERATION_LOG) };
 }
 
 export function appendOperationEvent(root, event) {
-  const file = join(root, OPERATION_LOG);
+  const file = stateFile(root, OPERATION_LOG);
   mkdirSync(dirname(file), { recursive: true });
   const record = { timestamp: new Date().toISOString(), ...event };
   appendFileSync(file, `${JSON.stringify(record)}\n`);
@@ -2027,7 +1988,7 @@ export function operationState(root) {
     }
     if (e.event === 'released') {
       if (!RELEASE_OUTCOMES.includes(e.outcome)) bad(`outcome must be one of ${RELEASE_OUTCOMES.join(', ')}`);
-      a.released = { at: e.timestamp, outcome: e.outcome, reason: e.reason ?? null, evidence_refs: e.evidence_refs ?? [] };
+      a.released = { at: e.timestamp, outcome: e.outcome, reason: e.reason ?? null, evidence_refs: e.evidence_refs ?? [], awaiting: Array.isArray(e.awaiting) ? e.awaiting : [] };
     }
   }
   const all = [...assignments.values()];
@@ -2036,6 +1997,15 @@ export function operationState(root) {
     open: all.filter((a) => !a.released),
     byAgent: (agentId) => all.find((a) => !a.released && a.agent_id && a.agent_id === agentId) ?? null,
   };
+}
+
+const attemptsUsed = (assignments, itemId) => assignments
+  .filter((a) => a.item === itemId && BUILD_ROLES.includes(a.role) && !OUTCOMES_WITHOUT_ATTEMPT.includes(a.released?.outcome)).length;
+
+/** What an item still needs from the human, when its latest build left nothing else. */
+function awaitedFromHuman(assignments, itemId) {
+  const latest = [...assignments].reverse().find((a) => a.item === itemId && BUILD_ROLES.includes(a.role));
+  return latest?.released?.outcome === 'awaiting-human' ? { requirements: latest.released.awaiting, action: latest.released.reason } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -2196,6 +2166,8 @@ export function backlogReport(root) {
       if (impl && !settledDep(impl)) waiting.push(`contract ${c} is not implemented and integrated (${impl})`);
     }
     for (const d of it.connects) if (!settledDep(d)) waiting.push(`${d} (connected) is not integrated`);
+    const awaited = awaitedFromHuman(op.assignments, it.id);
+    const onlyHumanLeft = awaited !== null && outstanding.every((r) => awaited.requirements.includes(r));
     let status;
     if (it.hold) status = 'held';
     else if (accepted) status = 'accepted';
@@ -2204,8 +2176,9 @@ export function backlogReport(root) {
     else if (!outstanding.length && !refined.length) status = 'verified';
     else if (refined.length) status = 'unrefined';
     else if (waiting.length) status = 'blocked';
+    else if (onlyHumanLeft) status = 'awaiting-human';
     else status = 'ready';
-    const result = { status, waiting_on: [...refined, ...waiting], outstanding, features, records_root: relative(root, recordsRoot).split(sep).join('/') || '.', assignment: open?.id ?? null };
+    const result = { status, waiting_on: [...refined, ...waiting], awaiting: status === 'awaiting-human' ? awaited : null, outstanding, features, records_root: relative(root, recordsRoot).split(sep).join('/') || '.', assignment: open?.id ?? null };
     memo.set(it.id, result);
     return result;
   };
@@ -2325,12 +2298,11 @@ export function operationStatus(root, { now = new Date() } = {}) {
   if (envelope.cost_limit !== null && cost !== null && cost >= envelope.cost_limit) caps.push(`cost limit of ${envelope.cost_limit} reached`);
   const approved = missionApproved(root, mission, ledger);
   const capacity = Math.max(0, envelope.concurrency - op.open.length);
-  const attempts = (id) => op.assignments.filter((a) => a.item === id && BUILD_ROLES.includes(a.role)).length;
   const activeOwns = op.open.filter((a) => BUILD_ROLES.includes(a.role)).map((a) => items.get(a.item)?.owns ?? []);
   const dispatchable = []; const exhausted = [];
   for (const id of backlog.frontier) {
     const it = items.get(id);
-    if (attempts(id) >= envelope.max_attempts_per_item) { exhausted.push(id); continue; }
+    if (attemptsUsed(op.assignments, id) >= envelope.max_attempts_per_item) { exhausted.push(id); continue; }
     if (dispatchable.length >= capacity) break;
     const owns = [...activeOwns, ...dispatchable.map((d) => items.get(d).owns)];
     if (owns.some((o) => ownershipOverlaps(o, it.owns).length)) continue;
@@ -2361,6 +2333,9 @@ export function operationStatus(root, { now = new Date() } = {}) {
   if (openDecisions.length) {
     for (const d of openDecisions) decisions.push({ type: 'decision', issue: d.id, message: `settle ${d.id}`, command: `solo approve --kind decision --target ${d.id} --scope "<what you decided>"`, blocks: blocks((i) => i.issue_refs.includes(d.id)) });
   }
+  for (const i of backlog.items.filter((x) => x.awaiting)) {
+    decisions.push({ type: 'human-check', message: `${i.id} is finished except for ${i.awaiting.requirements.join(', ')}, which only the human can check: ${i.awaiting.action}. With their result, assign ${i.id} again to record it`, blocks: [i.id] });
+  }
   const exhaustedDecisions = exhausted.map((id) => ({ type: 'budget', message: `${id} used all ${envelope.max_attempts_per_item} attempts; decide whether to re-plan, hold or extend it`, blocks: [id] }));
 
   const stalled = assignments.filter((a) => a.state === 'stalled').map((a) => a.id);
@@ -2376,7 +2351,7 @@ export function operationStatus(root, { now = new Date() } = {}) {
     refinement_candidates: approved && !op.paused && !caps.length ? refinementCandidates : [],
     integration_queue: envelope.merge_to_integration ? backlog.integration_queue.filter((id) => !op.open.some((a) => a.item === id)) : [],
     human_decisions: [...decisions, ...exhaustedDecisions],
-    backlog: { problems: backlog.problems, overlaps: backlog.overlaps, items: backlog.items.map(({ id, kind, status, waiting_on, assignment, priority }) => ({ id, kind, status, waiting_on, assignment, priority })) },
+    backlog: { problems: backlog.problems, overlaps: backlog.overlaps, items: backlog.items.map(({ id, kind, status, waiting_on, awaiting, assignment, priority }) => ({ id, kind, status, waiting_on, awaiting, assignment, priority })) },
     complete: allDone,
   };
 }
@@ -2419,12 +2394,12 @@ const BRIEF_DONE = {
   refinement: (it) => `draft Planned Feature Specs and verification strategies for ${it.features.join(', ') || it.id} exist with every open question listed under Open decisions; nothing is marked approved and no product code changed`,
 };
 
-function renderBrief(root, a, it, envelope) {
+export function renderBrief(root, a, it, envelope, { supervised = false } = {}) {
   const wt = a.worktree ? join(root, a.worktree) : root;
   return [
     `Assignment ${a.id}: ${a.role} work on backlog item ${it.id}${it.title ? ` ("${it.title}")` : ''}, attempt ${a.attempt} of ${envelope.max_attempts_per_item}.`,
     `${ASSIGNMENT_ROLE_BRIEFS[a.role]} The CTO assigned this in a SoloFactory operation; the human's approved mission authorizes it and nothing beyond it. Follow the worker rules (references/operation.md) as well.`,
-    a.worktree ? `Work only in ${wt}, on branch ${a.branch}, based on ${a.base?.slice(0, 12)} of ${envelope.integration_branch}. Run every command from there; solo-check finds the project there and reads approvals from the main project.` : `Work read-only from ${root} unless the role says otherwise.`,
+    a.worktree ? `Work only in ${wt}, on branch ${a.branch}, based on ${a.base?.slice(0, 12)} of ${envelope.integration_branch}. Use the main project's approval ledger.` : `Work read-only from ${root} unless the role says otherwise.`,
     a.run_id ? `Run ID ${a.run_id}: continue its plan, counters and evidence; earlier attempts' work is on the branch and their budgets still count.` : null,
     it.features.length ? `Features: ${it.features.join(', ')}.` : null,
     it.requirements.length ? `Requirements: ${it.requirements.join(', ')}.` : null,
@@ -2433,8 +2408,11 @@ function renderBrief(root, a, it, envelope) {
     it.owns.length ? `Change only: ${it.owns.join(', ')}; anything else is another item's, so report the need instead.` : null,
     `Done when ${BRIEF_DONE[a.role](it)}.`,
     `Never merge, push to ${envelope.base_branch}, mark anything accepted, approve anything or ask the human directly: send decisions, access needs and blockers to the CTO in your report.`,
-    'The CTO judges your work by commits, run events and check records, not by your summary. Commit after each verified unit.',
-    a.worktree ? `To commit, run "solo operation commit --item ${a.item} --message <text>" as a command of its own; the sandbox blocks "git commit" in a worktree. Tell the agents you start the same.` : null,
+    it.awaiting ? `Everything else was verified earlier. The human has now checked ${it.awaiting.requirements.join(', ')}: record the result the CTO gives you as evidence, never a result you inferred.` : null,
+    it.kind !== 'contract' ? 'If only checks that the human must perform remain, commit everything and report blocked, naming each such requirement ID and exactly what the human must do.' : null,
+    'The CTO judges your work by commits, run events and check records.',
+    supervised ? 'Return proposed checks, records and commits to the operator. Only the operator executes them. Never claim unrecorded results.'
+      : a.worktree ? `Run checks in the assigned worktree. Commit each verified unit with "solo operation commit --item ${a.item} --message <text>" as a command of its own. Follow the execution guide for permissions.` : null,
     envelope.dispatch === 'central' ? 'You cannot spawn agents in this operation: when the build rules need an independent reviewer, stop and report SOLO-REPORT: blocked — review needed, with what to review.' : null,
     'End your final message with one line: SOLO-REPORT: done | blocked | failed — <one sentence>, then the evidence paths.',
   ].filter(Boolean).join('\n');
@@ -2446,7 +2424,7 @@ const isClean = (wt) => git(wt, ['status', '--porcelain']).trim() === '';
 const anythingIntegrated = (root) => operationState(root).integrated.size > 0;
 
 /** Refuse a folder whose git data is not this project's own worktree record: its configuration could run other code. */
-function assertProjectWorktree(root, wt) {
+export function assertProjectWorktree(root, wt) {
   const real = (dir, p) => realpathSync(resolve(dir, p.trim()));
   const common = real(root, git(root, ['rev-parse', '--git-common-dir']));
   const own = real(wt, git(wt, ['rev-parse', '--git-dir']));
@@ -2463,7 +2441,7 @@ function recordsMissingFromBase(root, it, branch) {
 }
 
 /** Commit an open assignment's work on its own branch, in its own worktree; never the approval ledger, never another branch. */
-export function commitWork(root, { item: itemId, message, paths = [] }) {
+export function commitWork(root, { item: itemId, message, paths = [], sandboxHelp = null, checkStaged }) {
   const main = ledgerRoot(root);
   if (!nonEmptyString(message)) throw new UsageError('--message is required');
   const a = [...operationState(main).open].reverse().find((x) => x.item === itemId && x.worktree && x.role !== 'review');
@@ -2475,15 +2453,17 @@ export function commitWork(root, { item: itemId, message, paths = [] }) {
   if (branch !== a.branch) throw new ContextError(`${a.worktree} is on ${branch}, not ${a.branch}`);
   try {
     git(wt, ['add', '-A', '--', ...(paths.length ? paths : ['.'])]);
-    const files = git(wt, ['diff', '--cached', '--name-only']).split('\n').filter(Boolean);
+    const files = git(wt, ['diff', '--cached', '--name-only', '--no-renames', '-z']).split('\0').filter(Boolean);
     if (!files.length) throw new ContextError(`nothing to commit in ${a.worktree}`);
     const ledger = files.filter((f) => LEDGER_FILES.includes(f));
     if (ledger.length) { git(wt, ['reset', '-q']); throw new ContextError(`the work changes ${ledger.join(', ')}; only the human writes the approval ledger`); }
+    checkStaged?.(wt, files);
     git(wt, ['commit', '-q', '-m', message]);
     return { assignment: a.id, branch, commit: headOf(wt), files };
   } catch (e) {
     if (e instanceof ContextError) throw e;
-    throw new ContextError(`git could not commit in ${a.worktree}: ${String(e.stderr || e.message).trim()}`);
+    const detail = String(e.stderr || e.message).trim();
+    throw new ContextError(`git could not commit in ${a.worktree}: ${detail}${sandboxHelp && /Operation not permitted|Read-only file system/.test(detail) ? `\n${sandboxHelp}` : ''}`);
   }
 }
 
@@ -2510,6 +2490,20 @@ export function moveBase(root, { revision }) {
   return { branch: mission.envelope.integration_branch, previous, commit: target };
 }
 
+/** The item's own run, or the single earlier run that already planned its features, so work begun before the operation is continued. */
+function runToContinue(wt, it, ownRun) {
+  const runsDir = join(wt, STATE_DIR, 'runs');
+  if (existsSync(join(runsDir, ownRun, 'plan.yaml'))) return ownRun;
+  const plansItem = (runId) => {
+    try {
+      const plan = parseYaml(readFileSync(join(runsDir, runId, 'plan.yaml'), 'utf8'));
+      return it.features.length > 0 && it.features.every((f) => listOf(plan?.selected_scope).includes(f));
+    } catch { return false; }
+  };
+  const earlier = listDir(runsDir).filter((e) => e.isDirectory() && plansItem(e.name)).map((e) => e.name);
+  return earlier.length === 1 ? earlier[0] : ownRun;
+}
+
 /** Reserve the next assignment for an item: enforces mission approval, readiness, capacity, budgets and ownership, prepares its worktree and returns the brief. */
 export function assignWork(root, { item: itemId, role, worktree = true, now = new Date() }) {
   root = resolve(root);
@@ -2525,10 +2519,9 @@ export function assignWork(root, { item: itemId, role, worktree = true, now = ne
   if (status.capacity < 1) throw new ContextError(`no capacity: ${envelope.concurrency} assignment(s) already open`);
   const op = operationState(root);
   if (BUILD_ROLES.includes(role)) {
-    const allowed = role === 'integration' && it.kind !== 'integration' ? ['ready', 'verified'] : ['ready'];
+    const allowed = role === 'integration' && it.kind !== 'integration' ? ['ready', 'awaiting-human', 'verified'] : ['ready', 'awaiting-human'];
     if (!allowed.includes(it.status)) throw new ContextError(`${itemId} is ${it.status}${it.waiting_on.length ? `: ${it.waiting_on.join('; ')}` : ''}`);
-    const used = op.assignments.filter((a) => a.item === itemId && BUILD_ROLES.includes(a.role)).length;
-    if (used >= envelope.max_attempts_per_item) throw new ContextError(`${itemId} used all ${envelope.max_attempts_per_item} attempts; the human decides whether to re-plan, hold or extend it`);
+    if (attemptsUsed(op.assignments, itemId) >= envelope.max_attempts_per_item) throw new ContextError(`${itemId} used all ${envelope.max_attempts_per_item} attempts; the human decides whether to re-plan, hold or extend it`);
     const items = new Map(backlogReport(root).items.map((i) => [i.id, i]));
     for (const a of op.open.filter((x) => BUILD_ROLES.includes(x.role))) {
       const hits = ownershipOverlaps(items.get(a.item)?.owns ?? [], it.owns);
@@ -2539,7 +2532,7 @@ export function assignWork(root, { item: itemId, role, worktree = true, now = ne
 
   const previous = [...op.assignments].reverse().find((a) => a.item === itemId && a.role === role) ?? null;
   const n = op.assignments.length + 1;
-  const record = { event: 'assigned', assignment: `W-${n}`, item: itemId, role, attempt: op.assignments.filter((a) => a.item === itemId && a.role === role).length + 1 };
+  const record = { event: 'assigned', assignment: `W-${n}`, item: itemId, role, attempt: (BUILD_ROLES.includes(role) ? attemptsUsed(op.assignments, itemId) : op.assignments.filter((a) => a.item === itemId && a.role === role).length) + 1 };
   if (BUILD_ROLES.includes(role)) record.revisions = approvedRevisions(root, it);
   if (worktree && ['feature', 'integration', 'contract', 'refinement'].includes(role)) {
     if (!isGitRepository(root)) throw new ContextError('the operation needs a git repository for its worktrees; pass --no-worktree to work in place');
@@ -2562,7 +2555,7 @@ export function assignWork(root, { item: itemId, role, worktree = true, now = ne
     Object.assign(record, {
       branch, worktree: relative(root, path).split(sep).join('/'),
       base: isAncestor(root, branch, integrationHead) ? integrationHead : previous?.base ?? integrationHead,
-      run_id: previous?.run_id ?? `R-${itemId}`,
+      run_id: runToContinue(path, it, previous?.run_id ?? `R-${itemId}`),
     });
   } else if (role === 'review') {
     const build = [...op.assignments].reverse().find((a) => a.item === itemId && a.worktree);
@@ -2573,6 +2566,7 @@ export function assignWork(root, { item: itemId, role, worktree = true, now = ne
   return { assignment, brief: renderBrief(root, assignment, it, envelope) };
 }
 
+const listOf = (v) => (Array.isArray(v) ? v : []);
 const openAssignment = (root, id) => {
   const a = operationState(root).open.find((x) => x.id === id);
   if (!a) throw new ContextError(`assignment ${id} is not open`);
@@ -2593,7 +2587,7 @@ export function superviseWorker(root, { assignment, action, detail }) {
 }
 
 /** Problems that make a worker's "done" premature, judged from its worktree, never from its summary. */
-export function completionProblems(root, a) {
+export function completionProblems(root, a, { awaiting = [] } = {}) {
   const problems = [];
   if (!a.worktree) return problems;
   const wt = join(root, a.worktree);
@@ -2602,16 +2596,27 @@ export function completionProblems(root, a) {
   if (errors.length) problems.push(`${errors.length} validation error(s) in ${a.worktree}, e.g. ${errors[0].file}: ${errors[0].message}`);
   if (gitTreeState(wt)?.dirty) problems.push(`uncommitted product changes in ${a.worktree}`);
   if (a.base && a.branch && (changedOnBranch(root, a.base, a.branch) ?? []).some((f) => LEDGER_FILES.includes(f))) problems.push('the branch changes the approval ledger, which only the human writes');
+  if (a.role === 'contract') {
+    const item = readBacklog(root).items.find((it) => it.id === a.item);
+    const contract = readContracts(root).find((c) => c.id === item?.contract);
+    const path = stripTicks(contract?.interface?.value ?? '');
+    if (!contractAgreed(contract, loadLedger(root))) problems.push('no current agreed contract');
+    else if (/^[\w./-]+\.[\w-]+$/.test(path)) {
+      let tracked = false;
+      try { tracked = git(wt, ['cat-file', '-t', `HEAD:./${path}`]).trim() === 'blob'; } catch { }
+      if (!tracked) problems.push(`missing committed contract interface ${path}`);
+    }
+  }
   if (['feature', 'integration'].includes(a.role)) {
     const it = backlogReport(root).items.find((i) => i.id === a.item);
-    const outstanding = it ? requirementsSettled(wt, it.features, it.requirements, isGitRepository(wt) ? staleClaims(wt) : null) : [];
+    const outstanding = it ? requirementsSettled(wt, it.features, it.requirements, isGitRepository(wt) ? staleClaims(wt) : null).filter((r) => !awaiting.includes(r)) : [];
     if (outstanding.length) problems.push(`not verified in ${a.worktree}: ${outstanding.join(', ')}`);
     const plan = a.run_id ? join(wt, STATE_DIR, 'runs', a.run_id, 'plan.yaml') : null;
     if (!plan || !existsSync(plan)) problems.push(`no run plan at ${a.worktree}/${STATE_DIR}/runs/${a.run_id}/plan.yaml`);
     else {
       try {
         const slices = parseYaml(readFileSync(plan, 'utf8'))?.slices ?? [];
-        const open = (Array.isArray(slices) ? slices : []).filter((sl) => !['verified', 'accepted'].includes(sl?.status));
+        const open = (Array.isArray(slices) ? slices : []).filter((sl) => !['verified', 'accepted'].includes(sl?.status) && !listOf(sl?.requirement_refs).some((r) => awaiting.includes(r)));
         if (!slices.length || open.length) problems.push(`run plan has ${slices.length ? `${open.length} unverified slice(s)` : 'no slices'}`);
       } catch (e) { problems.push(e.message); }
     }
@@ -2619,7 +2624,25 @@ export function completionProblems(root, a) {
   return problems;
 }
 
-export function releaseAssignment(root, { assignment, outcome, reason = null, evidence = [] }) {
+/** Problems that make "only the human's check is left" premature. */
+function awaitingHumanProblems(root, a, awaiting) {
+  if (!['feature', 'integration'].includes(a.role) || !a.worktree) return ['only a feature or integration assignment with a worktree can wait for the human\'s check'];
+  const wt = join(root, a.worktree);
+  if (!existsSync(wt)) return [`worktree ${a.worktree} does not exist`];
+  const it = backlogReport(root).items.find((i) => i.id === a.item);
+  const inScope = new Set((it?.features ?? []).flatMap((f) => featureRecords(wt, f).requirements.map((r) => r.id)).filter((r) => !it.requirements.length || it.requirements.includes(r)));
+  const observed = new Map((it?.features ?? []).flatMap((f) => [...featureRecords(wt, f).observed]));
+  const problems = [];
+  for (const r of awaiting) {
+    const seen = observed.get(r);
+    if (!inScope.has(r)) problems.push(`${r} is not a requirement of ${a.item}`);
+    else if (seen?.status !== 'unverified' || !seen.issues.length) problems.push(`${r} must be "unverified" with a linked issue in verified.md; it is ${seen?.status ?? 'missing'}${seen?.issues.length ? '' : ' without an issue'}`);
+  }
+  if (!isClean(wt)) problems.push(`uncommitted work or records in ${a.worktree}`);
+  return [...problems, ...completionProblems(root, a, { awaiting })];
+}
+
+export function releaseAssignment(root, { assignment, outcome, reason = null, evidence = [], awaiting = [] }) {
   const a = openAssignment(root, assignment);
   if (!RELEASE_OUTCOMES.includes(outcome)) throw new UsageError(`--outcome must be one of ${RELEASE_OUTCOMES.join(', ')}`);
   if (outcome !== 'completed' && !nonEmptyString(reason)) throw new UsageError(`--reason is required for ${outcome}`);
@@ -2629,7 +2652,12 @@ export function releaseAssignment(root, { assignment, outcome, reason = null, ev
     const problems = completionProblems(root, a);
     if (problems.length) throw new ContextError(`${a.id} is not complete: ${problems.join('; ')}`);
   }
-  return appendOperationEvent(root, { event: 'released', assignment, outcome, reason, evidence_refs: evidence });
+  if (outcome === 'awaiting-human') {
+    if (!awaiting.length) throw new UsageError('--awaiting names the requirement IDs only the human can check; --reason says exactly what they must do');
+    const problems = awaitingHumanProblems(root, a, awaiting);
+    if (problems.length) throw new ContextError(`${a.id} is not waiting only for the human: ${problems.join('; ')}`);
+  } else if (awaiting.length) throw new UsageError('--awaiting belongs to --outcome awaiting-human');
+  return appendOperationEvent(root, { event: 'released', assignment, outcome, reason, evidence_refs: evidence, ...(awaiting.length ? { awaiting } : {}) });
 }
 
 /** Merge a verified item's branch into the integration branch, refusing ledger changes and undoing merges that conflict or leave invalid records. */
@@ -2776,7 +2804,7 @@ function operationMetrics(root) {
   return {
     assignments: op.assignments.length, build_assignments: build.length, outcomes, supervision, supervision_total: Object.values(supervision).reduce((a, b) => a + b, 0),
     integrations: op.integrated.size, integration_failures: op.integration_failures, items: backlog.items.length, items_accepted: accepted,
-    attempts_per_item: Object.fromEntries([...new Set(build.map((a) => a.item))].map((id) => [id, build.filter((a) => a.item === id).length])),
+    attempts_per_item: Object.fromEntries([...new Set(build.map((a) => a.item))].map((id) => [id, attemptsUsed(build, id)])),
   };
 }
 

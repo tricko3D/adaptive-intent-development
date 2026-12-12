@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { clopperPearsonLower, skillDecision, spawnDecision, trustReport } from '../runtime/solo-ceo.mjs';
+import { adapters } from '../hosts/index.mjs';
+import { present } from '../hosts/terminal.mjs';
+import { switchHost } from '../runtime/solo-handover.mjs';
 import { validateResponse } from '../runtime/solo-predict.mjs';
+
+process.env.GIT_CONFIG_GLOBAL = devNull;
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECK = join(repo, 'runtime', 'solo-check.mjs');
@@ -912,5 +917,115 @@ describe('lifecycle routing and the refined vision', () => {
     const out = cli(root, 'validate').stdout;
     assert.match(out, /approved refined vision must cite exactly one approval record \(kind vision/);
     assert.match(out, /Vision: names the file holding the human's original vision/);
+  });
+});
+
+describe('portable decision terminal', () => {
+  for (const adapter of adapters) test(`${adapter.id}: identical bytes, attributable answers and independent cohorts`, async () => {
+    const root = project();
+    switchHost(root, adapter);
+    const { capture } = experiment(root, { ceo: { ...R(WHOLE), provider: 'local' }, external: { ...R(SPLIT), provider: 'other' } });
+    openDecision(root);
+    const answer = await present(root, adapter, 'D-0001', async (text) => {
+      assert.ok(text.includes(PROPOSAL));
+      assert.ok(text.includes(QUESTION));
+      assert.ok(text.includes('3. Need a recommendation'));
+      assert.doesNotMatch(text, /prediction|confidence|selected/);
+      assert.equal(readLog(root, '.agent-dev/ceo/outcomes.jsonl').length, 0);
+      assert.equal(readLog(root, '.agent-dev/ceo/prediction-stamps.jsonl').length, 2);
+      assert.deepEqual(readFileSync(join(capture, 'ceo-D-0001-r1.json')), readFileSync(join(capture, 'external-D-0001-r1.json')));
+      sleep(5);
+      return '2';
+    });
+    assert.equal(answer.host, adapter.id);
+    assert.equal(answer.answer, OPTS[1]);
+    assert.ok(answer.by);
+    assert.equal(answer.source, 'human-terminal');
+    const prediction = ceoLog(root)[0];
+    assert.equal(prediction.execution.host, adapter.id);
+    assert.equal(prediction.execution.provider, 'local');
+    assert.equal(prediction.execution.adapter, adapter.version);
+    assert.equal(prediction.payload_hash, answer.payload_hash);
+    assert.equal(json(root, 'calibration').data.predictors.ceo.counted, 1);
+    await assert.rejects(present(root, adapter, 'D-0001', () => '1'), /Already answered/);
+    assert.equal(existsSync(join(root, '.agent-dev/approvals.jsonl')), false);
+    const next = adapters.find((x) => x !== adapter);
+    switchHost(root, next);
+    openDecision(root, 'D-0002');
+    await present(root, next, 'D-0002', () => { sleep(5); return '1'; });
+    assert.equal(json(root, 'calibration').data.predictors.ceo.cohorts.length, 2);
+  });
+
+  test('stale, invalid, piped and assisted answers cannot become unassisted votes', async () => {
+    const root = project();
+    const host = adapters[1];
+    switchHost(root, host);
+    openDecision(root);
+    const piped = spawnSync(process.execPath, [join(repo, 'bin/solo.mjs'), 'host', 'present', 'D-0001'], { cwd: root, input: '1\n', encoding: 'utf8' });
+    assert.match(piped.stderr, /interactive terminal/);
+    await assert.rejects(present(root, host, 'D-0001', () => '9'), /No valid answer/);
+    await assert.rejects(present(root, host, 'D-0001', () => {
+      openDecision(root, 'D-0001', { evidence: 'changed evidence' });
+      return '1';
+    }), /stale presentation/);
+    assert.equal(readLog(root, '.agent-dev/ceo/outcomes.jsonl').length, 0);
+    assert.equal((await present(root, host, 'D-0001', () => '3')).type, 'recommendation-requested');
+    await present(root, host, 'D-0001', () => '1');
+    assert.equal(json(root, 'calibration').data.predictors.ceo.counted, 0);
+    assert.equal(json(root, 'validate').status, 0);
+  });
+
+  test('a Claude post event cannot answer a packet replaced during presentation', () => {
+    const root = project();
+    openDecision(root);
+    const input = { tool_name: 'AskUserQuestion', tool_use_id: 'q-123', tool_input: ask('D-0001', QUESTION, OPTS) };
+    assert.equal(hook(root, 'pre-tool-use', input).status, 0);
+    openDecision(root, 'D-0001', { evidence: 'New evidence.' });
+    assert.equal(hook(root, 'post-tool-use', { ...input, tool_response: { answers: { [QUESTION]: OPTS[1] } } }).status, 2);
+    assert.equal(readLog(root, '.agent-dev/ceo/outcomes.jsonl').length, 0);
+  });
+
+  test('a human cannot accidentally endorse a different revision or a changed exposure', async () => {
+    const root = project();
+    const adapter = adapters.find((a) => a.id === 'codex');
+    switchHost(root, adapter);
+    const mission = join(root, '.agent-dev/mission.md');
+    writeFileSync(mission, readFileSync(join(repo, 'templates/mission.md')));
+    const revision = json(root, 'hash', mission).data.revision;
+    openDecision(root, 'D-0001', {
+      kind: 'approval', category: '-', options: ['Approve as presented', 'Not as presented'],
+      extra: `Approval target: mission mission\nApproval revision: ${revision}\n`,
+    });
+    const opened = spawnSync(process.execPath, [join(repo, 'bin/solo.mjs'), 'decision', 'open', 'D-0001'], { cwd: root, encoding: 'utf8' });
+    assert.match(opened.stdout, /solo host present D-0001/);
+    await assert.rejects(present(root, adapter, 'D-0001', () => {
+      appendFileSync(mission, '\nChanged constraint.\n');
+      return '1';
+    }), /approval target changed/);
+    openDecision(root, 'D-0002');
+    await assert.rejects(present(root, adapter, 'D-0002', () => {
+      write(root, { '.agent-dev/decisions/D-0002.md': DECISION({ id: 'D-0002', exposure: 'assisted' }) });
+      return '1';
+    }), /changed since/);
+    assert.equal(readLog(root, '.agent-dev/ceo/outcomes.jsonl').length, 0);
+    assert.equal(existsSync(join(root, '.agent-dev/approvals.jsonl')), false);
+  });
+
+  test('Claude rejects prefilled answers and mismatched or replayed native tool IDs', () => {
+    const root = project();
+    openDecision(root);
+    const tool_input = ask('D-0001', QUESTION, OPTS);
+    const answers = { [QUESTION]: OPTS[0] };
+    const input = { tool_name: 'AskUserQuestion', session_id: 'formal', tool_use_id: 'q-101', tool_input };
+    const filled = hook(root, 'pre-tool-use', { ...input, tool_input: { ...tool_input, answers } });
+    assert.equal(filled.status, 2);
+    assert.match(filled.stderr, /prefilled/);
+    assert.equal(hook(root, 'pre-tool-use', input).status, 0);
+    const post = (override = {}) => hook(root, 'post-tool-use', { ...input, ...override, tool_response: { answers } });
+    assert.equal(post({ session_id: 'unrelated' }).status, 2);
+    assert.equal(post({ tool_use_id: 'unrelated' }).status, 2);
+    assert.equal(post().status, 0);
+    assert.equal(post().status, 2);
+    assert.equal(readLog(root, '.agent-dev/ceo/outcomes.jsonl').length, 1);
   });
 });

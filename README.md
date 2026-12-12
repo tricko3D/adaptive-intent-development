@@ -4,9 +4,11 @@ An adaptive agentic development methodology bridging vibe coding and spec-driven
 
 Humans establish intent. Agents determine execution. Verification establishes correctness. Evidence improves the harness.
 
+The same project records work in Claude Code, Codex, OpenCode and Google Antigravity. SoloFactory owns the workflow, approvals, assignments, evidence and evaluation. The selected host supplies the agent sessions and tools. **Capabilities differ.** Claude Code keeps its native supervised organization and heartbeat. The other three adapters use a trusted human terminal for protected operations and formal answers. See [host setup, tested capabilities and enforcement limits](docs/hosts.md).
+
 ## Install
 
-Use one of the two methods per agent. Installing both gives you every skill twice.
+Choose one installation method per host. Only one host may operate a checkout at a time.
 
 **Claude Code (plugin, namespaced as `/solo:*`)**
 
@@ -15,7 +17,21 @@ Use one of the two methods per agent. Installing both gives you every skill twic
 /plugin install solo@solofactory
 ```
 
-**Any agent (Claude Code, Codex, Cursor and others), via [`skills`](https://github.com/vercel-labs/skills)**
+**Codex, OpenCode or Antigravity**
+
+Install the SoloFactory CLI with Node 26 or later. Run these commands in the project root, replacing `codex` with `opencode` or `antigravity` as appropriate.
+
+```sh
+npm install -g github:tricko3D/solofactory
+solo host install codex
+solo host check codex
+solo host switch codex
+solo host status
+```
+
+Review the generated project permissions and trust only the installed hooks before running the host. For Codex and OpenCode, also run `solo host check HOST --live` after reviewing the integration. For Antigravity, inspect `solo host permissions antigravity` and confirm the rules and active hooks in the host. Start with `$solo-setup` in Codex, the `solo-setup` skill in OpenCode or `/solo-setup` in Antigravity. Continue an existing project with `solo-ceo`. [The operator guide](docs/hosts.md#run-a-supervised-project) covers binding, decisions, verification, updating and safe handover.
+
+**Skills alone in any compatible agent, via [`skills`](https://github.com/vercel-labs/skills)**
 
 ```
 npx skills@latest add tricko3D/solofactory --skill '*'
@@ -25,7 +41,7 @@ Add `-a <agent>` to pick the agent and `-g` to install for all projects. Install
 
 From a local clone, use `/plugin marketplace add ./path/to/clone` or `npx skills@latest add ./path/to/clone`.
 
-With `npx skills`, the skills are not namespaced, so they may clash with another library's skills of the same name, such as `developer`, `reviewer` or `setup`. Use the plugin if that matters.
+With `npx skills`, skill names can clash with another library's `developer`, `reviewer` or `setup`. This path supplies the skills and checker only. It installs no enforcement hooks.
 
 **The `solo` command (any terminal, no Claude Code needed)**
 
@@ -41,9 +57,11 @@ solo --version
 - **Uninstall:** `npm uninstall -g solofactory`
 - **Offline or pinned copy:** in a clone, `npm pack` writes `solofactory-<version>.tgz`; install it with `npm install -g ./solofactory-<version>.tgz`.
 
-The CLI runs the same `runtime/solo-check.mjs` that the plugin and the skills run, so `solo <command>` and `node solo-check.mjs <command>` behave identically. See [The solo command](#the-solo-command).
+The CLI runs the same `runtime/solo-check.mjs` as the plugin and skills for record and operation commands. The installed CLI also provides `solo host`. See [The solo command](#the-solo-command).
 
 ## Lifecycle
+
+The examples below show the Claude Code plugin. The [four-host comparison](docs/hosts.md#capability-matrix) explains how to run each stage with the other adapters and which steps require the operator.
 
 ```
 /solo:setup      # once per project
@@ -69,6 +87,7 @@ SoloFactory runs as a software development team supervised by one human. The hum
 | Developer | `developer` | A Tech Lead | Implementing, testing and repairing assigned slices, and fixing harness friction. |
 | Reviewer | `reviewer` | A Tech Lead, the CTO, or you | Independent challenge of correctness, architecture, maintainability, security and intent. |
 | QA Engineer | `qa-engineer` | A Tech Lead, the CTO, or you | Exploratory runtime verification, replayable evidence and the Verified Feature Spec. |
+| Researcher | `researcher` agent | The CEO or Product Manager | Read-only investigation with sources and unresolved questions. |
 | Platform Engineer | `platform-engineer` | You | Cross-run friction analysis and evidence-based harness improvements. |
 
 Capabilities are practices that roles use, not positions:
@@ -166,7 +185,7 @@ Plugins cannot install settings, so `/setup` writes them. `solo claude-settings 
 
 `sandbox.enableWeakerNetworkIsolation` is not needed: Claude Code documents it for Go tools such as `gh` behind a TLS-intercepting proxy with a custom CA, and otherwise recommends excluding those tools, which the entries above do.
 
-Commit `.claude/settings.json` and the approval ledger (`.agent-dev/approvals.jsonl` and `.agent-dev/approval-uses.jsonl`). `validate` checks approved specs, closed decisions and exceptions against the ledger, so a clone without it fails, and a clone without the settings has no boundary. Skills installed with `npx skills`, or used in another agent, get `solo-check` but not the hooks; there the approval gate is instruction-only.
+Commit `.claude/settings.json` for the plugin and the approval ledger (`.agent-dev/approvals.jsonl` and `.agent-dev/approval-uses.jsonl`) for every host. `validate` checks approved specs, closed decisions and exceptions against the ledger. Skills installed alone have no deterministic host enforcement. See [enforcement by host](docs/hosts.md#trust-boundaries).
 
 ## The solo command
 
@@ -188,7 +207,8 @@ solo decision next-id|open|payload|predict|decide|status|history [ID] [options] 
 solo calibration [--root DIR] [--json]              # each predictor against your neutral answers, per cohort and matched
 solo delegation [--root DIR] [--json]               # whether the CEO's delegation is in force, trust and revocations
 solo provenance [--since REV] [--root DIR] [--json] # product commits by agents, by you (voluntary or corrective) or unknown
-solo swarm [--agent ID] [--root DIR] [--json]       # the agent tree the hook recorded, and each agent's parent
+solo swarm [--agent ID] [--root DIR] [--json]       # agent tree, observed models and tool calls the hook recorded, and each agent's parent
+solo host --help                                    # project integrations, sessions, handovers and formal decisions
 solo sync-issues [--root DIR] [--json]              # mirror solo-labelled GitHub issues into .agent-dev/issues/ (needs gh; read-only on GitHub)
 solo claude-settings [--local-servers] [--root DIR] [--json]   # .claude/settings.json merged with the settings SoloFactory needs (read-only)
 solo approval-status --kind KIND --target ID [--revision REV] [--id ID] [--covers OP] [--root DIR] [--json]
@@ -272,7 +292,7 @@ Only the SoloFactory hook records uses. To withdraw an approval early, set its `
 
 ## Host requirements
 
-The host supplies execution, persistence, tool dispatch and evidence capture. In Claude Code, the plugin's hooks enforce approvals as described above; elsewhere, approval enforcement is the host's job. Skills alone cannot launch workers. No particular provider, framework or programming language is required.
+SoloFactory stores the project records and checks policy. Hosts supply agent sessions, inference, tools and native permission controls. Claude Code uses the plugin and sandbox. Codex, OpenCode and Antigravity use their own adapters and a trusted operator for protected actions. See the [trust boundaries](docs/hosts.md#trust-boundaries) before enabling writes. Skills alone cannot enforce policy or launch workers. No particular inference provider or product framework is required.
 
 ## Project-local state
 
@@ -305,18 +325,19 @@ The layout `solo` reads:
 .agent-dev/predictors.yaml                         # the shadow predictors: the CEO's model and an optional external model
 .agent-dev/ceo/packets.jsonl                       # append-only: packets as logged by solo decision open
 .agent-dev/ceo/payloads/<sha256>.json              # content-addressed: the frozen payload every predictor receives
-.agent-dev/ceo/predictions-ceo.jsonl               # written only by the hook, sealed: the CEO model's predictions and failures
-.agent-dev/ceo/predictions-external.jsonl          # written only by the hook, sealed: the external model's predictions and failures
-.agent-dev/ceo/predictor-inputs/<sha256>.txt       # written only by the hook: the exact serialized model input, where it differs from the request
-.agent-dev/ceo/outcomes.jsonl                      # written only by the hook: your answers to packets
-.agent-dev/ceo/prediction-stamps.jsonl             # written only by the hook: when each prediction existed
-.agent-dev/ceo/delegated-decisions.jsonl           # written only by the hook: CEO decisions (DD-NNNN) and audit draws
-.agent-dev/ceo/swarm.jsonl                         # written only by the hook: the agent tree
-.agent-dev/ceo/agent-commits.jsonl                 # written only by the hook: commits agents created
+.agent-dev/ceo/predictions-ceo.jsonl               # sealed by the runtime, the CEO model's predictions and failures
+.agent-dev/ceo/predictions-external.jsonl          # sealed by the runtime, the external model's predictions and failures
+.agent-dev/ceo/predictor-inputs/<sha256>.txt       # the exact serialized model input, where it differs from the request
+.agent-dev/ceo/outcomes.jsonl                      # your answers to packets
+.agent-dev/ceo/prediction-stamps.jsonl             # when each prediction existed
+.agent-dev/ceo/delegated-decisions.jsonl           # CEO decisions (DD-NNNN) and audit draws
+.agent-dev/ceo/swarm.jsonl                         # agent tree, observed models and tool calls
+.agent-dev/ceo/agent-commits.jsonl                 # commits agents created
+.agent-dev/host.local.json                         # local host choice and session bindings, excluded from shared history
 .agent-dev/mission.md                              # operation: the approved mission and operating envelope
 .agent-dev/backlog.yaml                            # operation: items, typed dependencies and ownership
 .agent-dev/contracts/C-<n>.md                      # operation: agreed shared interfaces
-.agent-dev/operation/events.jsonl                  # operation: append-only log, written only by solo operation
+.agent-dev/operation/events.jsonl                  # append-only assignment, supervision and integration events
 .agent-dev/worktrees/<item>/                       # operation: one git worktree per item (git-excluded)
 .agent-dev/architecture-rules.yaml
 .agent-dev/interop/<tool-id>.yaml
@@ -327,16 +348,17 @@ Version-control approved contracts, approvals and the feature map. Store sensiti
 
 ## Runtime status
 
-SoloFactory provides skills, templates, a record checker and Claude Code hooks, not a deployed runtime. Effort mappings, execution estimates, limits, review policies and host integrations require project-specific approval and calibration. Validate the runtime's dispatch, permissions, time reporting and evidence capture before relying on automation.
+SoloFactory runs locally through the CLI and the selected host. No separate service is required. Verify the [tested host capabilities](docs/hosts.md#verification), project permissions, model mappings, dispatch and evidence capture before relying on automation.
 
 ## Contributing
 
-`playbook/`, `templates/` and `runtime/` are the sources of truth; `bin/solo.mjs` only starts `runtime/solo-check.mjs`. Each skill carries generated copies in `references/`, `assets/` and `scripts/` so that it works when installed alone. Never edit those copies.
+`playbook/`, `templates/`, `skills/*/SKILL.md`, `agents/` and `runtime/` hold the canonical material. `hosts/` contains adapters, host guidance and packaging. Each skill carries generated copies in `references/`, `assets/` and `scripts/` so that it works when installed alone. Never edit those copies.
 
 ```
 node scripts/sync.mjs              # regenerate after editing playbook/, templates/ or runtime/
 node scripts/sync.mjs --check      # stale copies, broken links, frontmatter, template syntax, unknown skill names, versions
 npm test                           # checker, CLI, hooks, sync, and npm pack + install of the CLI
+npm run probe -- codex             # optional native discovery probe, see docs/hosts.md
 claude plugin validate .
 ```
 
@@ -344,7 +366,7 @@ CI (`.github/workflows/check.yml`) runs the sync check and the tests on Linux, m
 
 To release, set the version in `runtime/solo-lib.mjs` (`SOLO_VERSION`), `package.json` and `.claude-plugin/plugin.json` (the sync check enforces that they match), run `node scripts/sync.mjs`, and tag the commit `v<version>`. Raise `FORMAT_VERSION` only when a record format changes incompatibly.
 
-A new skill also needs an entry in `scripts/sync.mjs`.
+A new skill also needs an entry in [the shared catalog](hosts/catalog.mjs). See [adding a host](docs/hosts.md#adding-a-host) for the adapter contract.
 
 ## Acknowledgements
 
