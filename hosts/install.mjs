@@ -40,10 +40,9 @@ ${body}
     if (extra.userOnly) files[`${dir}/agents/openai.yaml`] = 'policy:\n  allow_implicit_invocation: false\n';
     for (const [kind, src] of Object.entries({ references: 'playbook', assets: 'templates', scripts: 'runtime' })) {
       for (const file of new Set([...common[kind], ...(extra[kind] ?? [])])) {
-        if (kind === 'assets' && file === 'claude-settings.json') continue;
-        const raw = file === 'host.md' ? read('hosts', 'guarded-guide.md') : read(src, file);
+        const raw = read(src, file);
         let content = kind === 'references' ? localize(raw) : raw;
-        if (file === 'predictors.yaml') content = 'ceo: null\nexternal: null\n';
+        if (file === 'host.md') content += '\n' + read('hosts', 'guarded-guide.md');
         if (file === 'mission.md') content = content.replace('| dispatch | nested |', '| dispatch | central |');
         files[`${dir}/${kind}/${file}`] = content;
       }

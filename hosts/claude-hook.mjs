@@ -161,7 +161,7 @@ function gateWorktreeCommands(command) {
 const snapshotFile = () => join(hookStateDir, `${String(input.tool_use_id ?? 'unknown').replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
 const pendingSnapshot = mode === 'post-tool-use' && action === 'command' && existsSync(snapshotFile());
 if (!pendingSnapshot) {
-  if (!isAidProject(root)) allow();
+  if (!isAidProject(root) && !(mode === 'user-prompt-submit' && /^\/solo:setup(?:\s|$)/.test(String(input.prompt).trimStart()))) allow();
   try { requireHost(root, claude.id, { legacy: true }); } catch (e) { block(e.message); }
 }
 const readLedgerFiles = () => Object.fromEntries(PROTECTED_FILES.map((f) => {
@@ -406,8 +406,10 @@ const ROUTING = 'SoloFactory project. Unless the human invoked a specific skill,
 
 function userPromptSubmit() {
   const prompt = String(input.prompt ?? '').trimStart();
-  if (prompt.startsWith('/')) allow();
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: ROUTING } }));
+  if (prompt.startsWith('/') && !prompt.startsWith('/solo:')) allow();
+  const guide = join(import.meta.dirname, 'claude-guide.md');
+  const additionalContext = `${prompt.startsWith('/') ? '' : ROUTING + ' '}Use the SoloFactory plugin adapter instructions at ${guide}. Native hooks track role agents.`;
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } }));
   process.exit(0);
 }
 

@@ -95,8 +95,9 @@ for (const [name, extra] of Object.entries(skills)) {
       for (const f of readdirSync(out)) if (!files.includes(f)) errors.push(`unexpected skills/${name}/${kind}/${f}`);
     }
     for (const file of files) {
-      const origin = kind === 'references' && file === 'host.md' ? join(root, 'hosts/claude-guide.md') : join(root, source, file);
+      const origin = join(root, source, file);
       let text = readFileSync(origin, 'utf8');
+      if (file === 'host.md') text += '\n' + readFileSync(join(root, 'hosts/skills-guide.md'), 'utf8');
       if (kind === 'references') text = localize(text);
       const target = join(out, file);
       if (!check) writeFileSync(target, text);

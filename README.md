@@ -61,12 +61,16 @@ The CLI runs the same `runtime/solo-check.mjs` as the plugin and skills for reco
 
 ## Lifecycle
 
-The examples below show the Claude Code plugin. The [four-host comparison](docs/hosts.md#capability-matrix) explains how to run each stage with the other adapters and which steps require the operator.
+Run setup once, then use the CEO as your entry point. The same [delegation rules](playbook/host.md) apply on every host.
 
-```
-/solo:setup      # once per project
-/solo:ceo        # optional: after setup, just talk
-```
+| Host | Setup | CEO | Product Manager agent | CTO agent |
+|---|---|---|---|---|
+| Codex | `$solo-setup` | `$solo-ceo` | `solo_product_manager` | `solo_cto` |
+| OpenCode | `solo-setup` | `solo-ceo` | `solo-product-manager` | `solo-cto` |
+| Google Antigravity | `/solo-setup` | `/solo-ceo` | `solo-product-manager` | `solo-cto` |
+| Claude Code | `/solo:setup` | `/solo:ceo` | `solo:product-manager` | `solo:cto` |
+
+The CEO runs in the main conversation. Managers run in separate agent sessions with their own role skills. When only skills are installed, use the host's native agents and [record their reporting lines](docs/hosts.md#role-delegation) with the bundled checker. A host needs separate sessions for independent work.
 
 Then talk to SoloFactory as a product owner: hand it your vision (or a `vision.md`), ask for features, report bugs, change your mind, accept what it built. The CEO routes every message. The Product Manager runs product-wide discovery into an approved refined vision, then a mission and backlog. Product Analysts and QA Leads refine features in parallel. Approving the mission starts building: the CTO dispatches every item as it becomes ready while refinement continues. Your decisions arrive as neutral packets, and your acceptance closes each feature.
 
@@ -101,7 +105,7 @@ Capabilities are practices that roles use, not positions:
 | `maintain-feature-map` | QA Engineers, or you | Observed behaviour and verification drivers. |
 | `audit-harness` | You (Platform Engineer role) | Test assumptions and propose simplification or recalibration. |
 
-Roles are logical responsibilities, not mandatory agents: one agent may hold compatible roles, such as Tech Lead and Developer for simple work, but a Reviewer or independent QA Engineer never judges work it wrote, and the CTO never leads an item. Only managers start agents (the CEO, CTO, Product Manager and Tech Leads), in a fixed tree at most three levels below your session that the plugin's hook enforces, so delegation cannot recurse. Agents report to whoever started them and escalate up that chain; only the CEO speaks to you, and only what needs your authority reaches you. `setup`, `platform-engineer` and `audit-harness` stay user-invoked only. Two record fields keep their historical names: `developer_approval_required` in interop manifests and `developer_acceptance_required` in the run configuration both refer to you, the human.
+Roles are logical responsibilities, not mandatory agents: one agent may hold compatible roles, such as Tech Lead and Developer for simple work, but a Reviewer or independent QA Engineer never judges work it wrote, and the CTO never leads an item. Only managers start agents (the CEO, CTO, Product Manager and Tech Leads), in a fixed tree at most three levels below your session under the shared delegation policy. Agents report to whoever started them and escalate up that chain; only the CEO speaks to you, and only what needs your authority reaches you. `setup`, `platform-engineer` and `audit-harness` stay user-invoked only. Two record fields keep their historical names: `developer_approval_required` in interop manifests and `developer_acceptance_required` in the run configuration both refer to you, the human.
 
 ## Human involvement
 
@@ -207,7 +211,9 @@ solo decision next-id|open|payload|predict|decide|status|history [ID] [options] 
 solo calibration [--root DIR] [--json]              # each predictor against your neutral answers, per cohort and matched
 solo delegation [--root DIR] [--json]               # whether the CEO's delegation is in force, trust and revocations
 solo provenance [--since REV] [--root DIR] [--json] # product commits by agents, by you (voluntary or corrective) or unknown
-solo swarm [--agent ID] [--root DIR] [--json]       # agent tree, observed models and tool calls the hook recorded, and each agent's parent
+solo swarm [--agent ID] [--root DIR] [--json]       # agent tree including explicitly reported sessions
+solo swarm start HOST:SESSION ROLE [HOST:PARENT]
+solo swarm stop HOST:SESSION
 solo host --help                                    # project integrations, sessions, handovers and formal decisions
 solo sync-issues [--root DIR] [--json]              # mirror solo-labelled GitHub issues into .agent-dev/issues/ (needs gh; read-only on GitHub)
 solo claude-settings [--local-servers] [--root DIR] [--json]   # .claude/settings.json merged with the settings SoloFactory needs (read-only)
@@ -331,7 +337,8 @@ The layout `solo` reads:
 .agent-dev/ceo/outcomes.jsonl                      # your answers to packets
 .agent-dev/ceo/prediction-stamps.jsonl             # when each prediction existed
 .agent-dev/ceo/delegated-decisions.jsonl           # CEO decisions (DD-NNNN) and audit draws
-.agent-dev/ceo/swarm.jsonl                         # agent tree, observed models and tool calls
+.agent-dev/ceo/swarm.jsonl                         # native sessions, observed models and tool calls
+.agent-dev/ceo/reported-swarm.jsonl                # reported sessions without native lifecycle events
 .agent-dev/ceo/agent-commits.jsonl                 # commits agents created
 .agent-dev/host.local.json                         # local host choice and session bindings, excluded from shared history
 .agent-dev/mission.md                              # operation: the approved mission and operating envelope

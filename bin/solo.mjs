@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-import { main } from '../runtime/solo-check.mjs';
+import { main, registerCommand } from '../runtime/solo-check.mjs';
+import { adapters } from '../hosts/index.mjs';
+
+for (const adapter of adapters) adapter.registerCommands?.(registerCommand);
 
 if (process.argv[2] === 'host' || (process.argv[2] === 'help' && process.argv[3] === 'host')) {
   try {

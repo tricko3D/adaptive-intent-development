@@ -4,7 +4,7 @@ import {
   BUILD_ROLES, ContextError, SWARM_FILE, WORKER_REPORT_RE, WORKTREES_DIR, appendOperationEvent, assertProjectWorktree, completionProblems,
   backlogReport, git, globToRegExp, operationState, operationStatus, readBacklog, readMission, renderBrief,
 } from './solo-lib.mjs';
-import { appendLog, lifecycleReport, skillDecision, spawnDecision, swarmState, validateAll } from './solo-ceo.mjs';
+import { appendLog, lifecycleReport, skillDecision, delegation, swarmState, validateAll } from './solo-ceo.mjs';
 import { checkExecution, identity, requireHost } from './solo-handover.mjs';
 
 export const validationMessage = (root) => {
@@ -35,12 +35,7 @@ export function workerStop(root, { id, message = '', transcript = null, retry = 
   return { outcome };
 }
 
-export function delegation({ role, child, dispatch }) {
-  if (role === 'ceo') return ['cto', 'product-manager', 'researcher'].includes(child)
-    ? { allowed: true } : { allowed: false, reason: 'CEO delegates through the CTO, Product Manager or researcher' };
-  if (role === 'tech-lead' && dispatch === 'central') return { allowed: false, reason: 'Central dispatch routes help through the CTO' };
-  return spawnDecision({ callerId: 'worker', callerType: role, requestedType: child });
-}
+export { delegation };
 
 function target(root, cwd, path) {
   if (typeof path !== 'string' || !path.trim() || path.split(/[\\/]/).includes('..') || /[\x00-\x1f~]/.test(path)) throw new ContextError('Missing or unsafe file path');

@@ -1,6 +1,7 @@
 import { baseAgentType, canonicalJson, contentHash } from '../runtime/solo-ceo.mjs';
 import { ContextError, isPlainObject as isObject } from '../runtime/solo-lib.mjs';
 import { PREDICT_PROTOCOL, run } from '../runtime/solo-predict.mjs';
+import { projectClaudeSettings } from '../runtime/claude-settings.mjs';
 import { environment } from './environment.mjs';
 
 const CLAUDE_ADAPTER = 'solo-claude/1';
@@ -98,7 +99,7 @@ function normalize(input) {
 }
 
 export const claude = {
-  normalize,
+  normalize, registerCommands,
   id: 'claude', version: CLAUDE_ADAPTER, environment, predict: callClaude,
   launch({ provider, model, effort }) {
     if (provider) throw new ContextError('Claude Code CLI cannot pin a provider independently');
@@ -111,3 +112,20 @@ export const claude = {
     completion: 'Stop and SubagentStop', scheduling: 'CEO heartbeat', delegatedDecisions: true,
   },
 };
+
+function registerCommands(register) {
+  register('claude-settings', {
+    summary: 'print .claude/settings.json merged with the settings SoloFactory needs',
+    usage: 'claude-settings [--local-servers] [--root DIR] [--json]',
+    options: ['local-servers', 'root', 'json'], positionals: 0,
+    help: () => 'Preview merged sandbox, ledger and tracker permissions. Use --local-servers for local verification servers. Review replacements before writing the file.',
+  }, (opts, root) => {
+    let result;
+    try { result = projectClaudeSettings(root, { localServers: Boolean(opts['local-servers']) }); }
+    catch (error) { throw new ContextError(error.message); }
+    if (!opts.json) {
+      for (const change of result.changed) console.error(`solo: replaces ${change.key}: ${JSON.stringify(change.from)} -> ${JSON.stringify(change.to)}`);
+    }
+    console.log(JSON.stringify(opts.json ? result : result.settings, null, 2));
+  });
+}

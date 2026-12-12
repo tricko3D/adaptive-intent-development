@@ -1,37 +1,15 @@
-import { lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   BUILD_ROLES, ContextError, HOST_FILE, HOST_LOCK, HOST_NEXT, INTEGRATION_WORKTREE, STATE_DIR, SWARM_FILE, WORKTREES_DIR, assertProjectWorktree, attachWorker,
   formatProblem, git, isGitRepository, operationState, operationStatus, readBacklog, readMission,
 } from './solo-lib.mjs';
-import { SOLO_AGENT_TYPES, appendLog, swarmState, validateAll } from './solo-ceo.mjs';
+import { hostState, identity, withHostLock, reportedAgents, roles, appendLog, swarmState, validateAll } from './solo-ceo.mjs';
 
 export { HOST_FILE, HOST_LOCK, HOST_NEXT };
-const validSession = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id);
-const roles = new Set(['ceo', ...SOLO_AGENT_TYPES]);
+export { hostState, identity, withHostLock };
 const present = (path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
-export const identity = (host, id) => {
-  if (!validSession(id)) throw new ContextError('A native session ID is required');
-  return `${host}:${id}`;
-};
-
-export function hostState(root) {
-  const dir = lstatSync(join(root, STATE_DIR), { throwIfNoEntry: false });
-  if (dir && !dir.isDirectory()) throw new ContextError(`Unsafe ${STATE_DIR}`);
-  const file = join(root, HOST_FILE);
-  const info = lstatSync(file, { throwIfNoEntry: false });
-  if (!info) return { host: null, sessions: [] };
-  if (!info.isFile() || info.nlink !== 1) throw new ContextError(`Unsafe ${HOST_FILE}`);
-  let state;
-  try { state = JSON.parse(readFileSync(file, 'utf8')); }
-  catch { throw new ContextError(`Invalid ${HOST_FILE}`); }
-  const valid = (s) => typeof s?.id === 'string' && s.id.startsWith(state.host + ':') && validSession(s.id.slice(state.host.length + 1))
-    && roles.has(s.role) && (s.assignment === null || (typeof s.assignment === 'string' && /^W-\d+$/.test(s.assignment)));
-  if (!validSession(state?.host) || !Array.isArray(state.sessions) || !state.sessions.every(valid)
-    || new Set(state.sessions.map((s) => s.id)).size !== state.sessions.length) throw new ContextError(`Invalid ${HOST_FILE}`);
-  return state;
-}
 
 export function requireHost(root, host, { legacy = false } = {}) {
   const state = hostState(root);
@@ -40,21 +18,6 @@ export function requireHost(root, host, { legacy = false } = {}) {
     throw new ContextError(`Active host is ${state.host ?? 'unset'}. Complete handover with solo host switch ${host} in the human terminal.`);
   }
   return state;
-}
-
-export function withHostLock(root, action) {
-  if (!lstatSync(join(root, STATE_DIR)).isDirectory()) throw new ContextError('Host changes require a real project state directory');
-  const lock = join(root, HOST_LOCK);
-  writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), { flag: 'wx' });
-  let pending = false;
-  try {
-    if (present(join(root, HOST_NEXT))) throw new ContextError('Interrupted host transition. Reconcile the pending state first.');
-    const result = action(hostState(root));
-    pending = result instanceof Promise;
-    return pending ? result.finally(() => unlinkSync(lock)) : result;
-  } finally {
-    if (!pending) unlinkSync(lock);
-  }
 }
 
 function save(root, state) {
@@ -83,6 +46,7 @@ export function handover(root, { locked = false } = {}) {
   for (const p of swarm.launches) blockers.push(`Confirm exit of launch:${p.launch_id} (${p.assignment})`);
   for (const s of state.sessions) blockers.push(`End the native session and unbind ${s.id} (${s.role})`);
   for (const a of op.open) blockers.push(`Reconcile and release ${a.id} (${a.agent_id ?? 'reserved'}, ${a.worktree ?? 'in place'})`);
+  for (const a of reportedAgents(root)) if (!a.stopped_at) blockers.push(`Confirm exit and run solo swarm stop ${a.agent_id}`);
   for (const a of swarm.agents) if (!a.stopped_at) blockers.push(`Confirm stop of ${a.agent_id}`);
   const trees = new Map(op.assignments.filter((a) => a.worktree).map((a) => [a.worktree, a.branch]));
   const dir = join(root, WORKTREES_DIR);
@@ -137,7 +101,7 @@ export function bindSession(root, adapter, session, role, assignment) {
     const id = identity(state.host, session);
     const swarm = swarmState(root);
     if (swarm.errors.length || operationState(root).problems.length) throw new ContextError('Reconcile malformed session or operation records first');
-    if (state.sessions.some((s) => s.id === id) || swarm.byId(id)) throw new ContextError('Use a fresh session for each role');
+    if (state.sessions.some((s) => s.id === id) || swarm.byId(id) || reportedAgents(root).some((a) => a.agent_id === id)) throw new ContextError('Use a fresh session for each role');
     const observed = swarm.observations.find((e) => e.agent_id === id);
     const launch = swarm.launches.find((e) => e.assignment === assignment);
     if ((observed?.launch_id || launch) && (!launch || launch.host !== adapter.id || observed?.launch_id !== launch.launch_id)) {
@@ -181,7 +145,7 @@ export function endSession(root, id) {
     const launch = swarm.launches.find((p) => id === `launch:${p.launch_id}`);
     if (launch) return appendLog(root, SWARM_FILE, { event: 'launch-ended', launch_id: launch.launch_id, source: 'operator-confirmed-stop' });
     const agent = swarm.byId(id);
-    if (swarm.children(id).some((a) => !a.stopped_at)) throw new ContextError('Confirm child stops first');
+    if (swarm.children(id).some((a) => !a.stopped_at) || reportedAgents(root).some((a) => a.parent_id === id && !a.stopped_at)) throw new ContextError('Confirm child stops first');
     if (!agent && !state.sessions.some((s) => s.id === id)) throw new ContextError('Unknown session');
     if (agent && !agent.stopped_at) appendLog(root, SWARM_FILE, { event: 'stopped', agent_id: id, agent_type: agent.agent_type, report: null, source: 'operator-confirmed-stop' });
     if (!state.host) return state;

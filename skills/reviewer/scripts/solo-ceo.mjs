@@ -1,13 +1,13 @@
 import { createHash, randomInt } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
-  AGENT_COMMITS_FILE, CEO_DIR, ContextError, DECISIONS_DIR, DELEGATED_DECISIONS_FILE, DELEGATION_FILE, DELEGATION_TARGET, FEATURES_DIR,
+  AGENT_COMMITS_FILE, CEO_DIR, ContextError, HOST_FILE, HOST_LOCK, HOST_NEXT, DECISIONS_DIR, DELEGATED_DECISIONS_FILE, DELEGATION_FILE, DELEGATION_TARGET, FEATURES_DIR,
   OUTCOMES_FILE, PACKETS_FILE, PAYLOADS_DIR, PREDICTION_FILES, PREDICTORS_FILE, PREDICTION_STAMPS_FILE, PREDICTOR_INPUTS_DIR, PREDICTOR_SLOTS, RECORD_PATHS_OUTSIDE_PRODUCT,
   REFINED_VISION_FILE, SEVERITIES, STATE_DIR, SWARM_FILE, UsageError, VISION_TARGET, backlogReport, currentRevision, docRevision, evaluateApproval, fileRevision,
   findTable, cell, globToRegExp, headerField, isGitRepository, ledgerRoot, loadLedger, loadLocalIssues, operationState, operationStatus, parseYaml, predictionsFile,
-  readContracts, readFrictionLog, readJsonl, stateFile, validateProject,
+  readContracts, readFrictionLog, readJsonl, readMission, stateFile, validateProject,
 } from './solo-lib.mjs';
 
 export const SOLO_AGENT_TYPES = ['cto', 'product-manager', 'product-analyst', 'qa-lead', 'tech-lead', 'developer', 'reviewer', 'qa-engineer', 'researcher'];
@@ -85,6 +85,114 @@ export function skillDecision({ callerId, callerType, skill }) {
   if (ROOT_ONLY_SKILLS.includes(s)) return { allowed: false, reason: `${s} runs only in the human's main session; report to whoever started you instead` };
   if (ROLE_SKILLS.includes(s) && baseAgentType(callerType) !== s) return { allowed: false, reason: `the ${s} role belongs to ${s} agents; you are ${baseAgentType(callerType) || 'another agent'}` };
   return { allowed: true };
+}
+
+export function delegation({ role, child, dispatch }) {
+  if (role === 'ceo') return ['cto', 'product-manager', 'researcher'].includes(child)
+    ? { allowed: true } : { allowed: false, reason: 'CEO delegates through the CTO, Product Manager or researcher' };
+  if (role === 'tech-lead' && dispatch === 'central') return { allowed: false, reason: 'Central dispatch routes help through the CTO' };
+  return spawnDecision({ callerId: 'worker', callerType: role, requestedType: child });
+}
+
+const validSession = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id);
+export const roles = new Set(['ceo', ...SOLO_AGENT_TYPES]);
+const present = (path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+export const identity = (host, id) => {
+  if (!validSession(id)) throw new ContextError('A native session ID is required');
+  return `${host}:${id}`;
+};
+
+export function hostState(root) {
+  const dir = lstatSync(join(root, STATE_DIR), { throwIfNoEntry: false });
+  if (dir && !dir.isDirectory()) throw new ContextError(`Unsafe ${STATE_DIR}`);
+  const file = join(root, HOST_FILE);
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return { host: null, sessions: [] };
+  if (!info.isFile() || info.nlink !== 1) throw new ContextError(`Unsafe ${HOST_FILE}`);
+  let state;
+  try { state = JSON.parse(readFileSync(file, 'utf8')); }
+  catch { throw new ContextError(`Invalid ${HOST_FILE}`); }
+  const valid = (s) => typeof s?.id === 'string' && s.id.startsWith(state.host + ':') && validSession(s.id.slice(state.host.length + 1))
+    && roles.has(s.role) && (s.assignment === null || (typeof s.assignment === 'string' && /^W-\d+$/.test(s.assignment)));
+  if (!validSession(state?.host) || !Array.isArray(state.sessions) || !state.sessions.every(valid)
+    || new Set(state.sessions.map((s) => s.id)).size !== state.sessions.length) throw new ContextError(`Invalid ${HOST_FILE}`);
+  return state;
+}
+
+export function withHostLock(root, action) {
+  if (!lstatSync(join(root, STATE_DIR)).isDirectory()) throw new ContextError('Host changes require a real project state directory');
+  const lock = join(root, HOST_LOCK);
+  try { writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), { flag: 'wx' }); }
+  catch (error) {
+    if (error.code === 'EEXIST') throw new ContextError(`Host state is busy or interrupted (${error.code}). Inspect ${HOST_LOCK} and retry.`);
+    throw error;
+  }
+  let pending = false;
+  try {
+    if (present(join(root, HOST_NEXT))) throw new ContextError('Interrupted host transition. Reconcile the pending state first.');
+    const result = action(hostState(root));
+    pending = result instanceof Promise;
+    return pending ? result.finally(() => unlinkSync(lock)) : result;
+  } finally {
+    if (!pending) unlinkSync(lock);
+  }
+}
+
+const REPORTED_SWARM = `${CEO_DIR}/reported-swarm.jsonl`;
+
+export function reportedAgents(root) {
+  const log = readLog(root, REPORTED_SWARM);
+  if (log.errors.length) throw new ContextError('Reconcile malformed reported agent records first');
+  const agents = new Map();
+  for (const { value: e } of log.items) {
+    const known = agents.get(e.agent_id);
+    if (e?.source !== 'reported' || !isIso(e.timestamp) || typeof e.agent_id !== 'string') throw new ContextError('Invalid reported agent record');
+    if (e.event === 'started' && !known && roles.has(e.agent_type)) {
+      agents.set(e.agent_id, {
+        agent_id: e.agent_id, agent_type: e.agent_type, parent_id: e.parent_id, parent_type: e.parent_type,
+        host: e.host, source: 'reported', started_at: e.timestamp, stopped_at: null,
+      });
+    } else if (e.event === 'stopped' && known && !known.stopped_at) {
+      known.stopped_at = e.timestamp;
+    } else throw new ContextError('Invalid reported agent lifecycle');
+  }
+  return [...agents.values()];
+}
+
+export function reportAgent(root, action, id, role, parentId) {
+  root = ceoRoot(root);
+  const host = /^([a-z][a-z0-9_-]{0,63}):[a-zA-Z0-9_./-]{1,256}$/.exec(id)?.[1];
+  if (!host) throw new ContextError('Use HOST:SESSION for a reported agent');
+  mkdirSync(join(root, STATE_DIR), { recursive: true });
+  return withHostLock(root, (state) => {
+    const native = swarmState(root);
+    if (native.errors.length) throw new ContextError('Reconcile malformed session records first');
+    const reports = reportedAgents(root);
+    const known = reports.find((a) => a.agent_id === id);
+    if (action === 'stop') {
+      if (!known || known.stopped_at) throw new ContextError('No active reported agent with that ID');
+      if (reports.some((a) => a.parent_id === id && !a.stopped_at)) throw new ContextError('Confirm child stops first');
+      return appendLog(root, REPORTED_SWARM, { event: 'stopped', agent_id: id, source: 'reported' });
+    }
+    if (action !== 'start' || !roles.has(role)) throw new ContextError('Expected start and an organization role');
+    if (known || native.byId(id)) throw new ContextError('Agent ID already recorded');
+    const selected = state.host;
+    if (selected && selected !== host) throw new ContextError('Wrong active host for this agent');
+    if (!selected && reports.some((a) => !a.stopped_at && a.host !== host)) throw new ContextError('Stop reported agents on the previous host first');
+    const parent = selected ? native.byId(parentId) : reports.find((a) => a.agent_id === parentId);
+    if (selected && !state.sessions.some((s) => s.id === parentId && s.role === parent?.agent_type)) {
+      throw new ContextError('A bound primary parent is required');
+    }
+    if (parentId) {
+      if (!parent || parent.host !== host || parent.stopped_at) throw new ContextError('An active parent on the same host is required');
+      const decision = delegation({ role: parent.agent_type, child: role, dispatch: readMission(root).envelope.dispatch });
+      if (!decision.allowed) throw new ContextError(decision.reason);
+    } else if (role !== 'ceo') throw new ContextError('Start the CEO first and supply the parent ID');
+    return appendLog(root, REPORTED_SWARM, {
+      event: 'started', agent_id: id, agent_type: role, host, source: 'reported',
+      parent_id: parentId ?? null, parent_type: parent?.agent_type ?? 'human',
+    });
+  });
 }
 
 /** Agents the hook saw start and stop, with each one's parent. */
@@ -1233,7 +1341,7 @@ export function validateCeoRecords(root) {
       if (d.status === 'delegated' && !delegatedLog(root).some((x) => x.type === 'decided' && x.decision === d.id)) err(rel, null, `${d.id} is marked delegated, but the runtime recorded no delegated decision for it`);
     }
   }
-  for (const rel of [PACKETS_FILE, ...PREDICTION_FILES, OUTCOMES_FILE, PREDICTION_STAMPS_FILE, DELEGATED_DECISIONS_FILE, SWARM_FILE, AGENT_COMMITS_FILE]) {
+  for (const rel of [PACKETS_FILE, ...PREDICTION_FILES, OUTCOMES_FILE, PREDICTION_STAMPS_FILE, DELEGATED_DECISIONS_FILE, SWARM_FILE, REPORTED_SWARM, AGENT_COMMITS_FILE]) {
     for (const e of readLog(root, rel).errors) errors.push(e);
   }
   for (const file of predictionTimeline(root).rewrittenFiles) err(file, null, 'this predictions log was changed after the runtime stamped it; predictions are written only by the hook, so none of them count until it is restored');

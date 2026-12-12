@@ -728,3 +728,85 @@ test('Antigravity asks for review on otherwise authorized delegation and rejects
   for (const key of ['BypassSandbox', 'IsDaemon']) assert.equal(call('run_command', { CommandLine: 'cat README.md', [key]: true }).decision, 'deny');
   assert.equal(call('define_subagent', { name: 'solo-reviewer' }).decision, 'deny');
 });
+
+const swarmCommand = (root, ...args) => spawnSync(process.execPath, [
+  join(repo, 'skills/ceo/scripts/solo-check.mjs'), 'swarm', ...args, '--json',
+], { cwd: root, encoding: 'utf8' });
+
+for (const adapter of adapters) {
+  test(`${adapter.id} skills track separate managers without native hooks or authority`, () => {
+    const root = project();
+    const id = (name) => `${adapter.id}:${name}`;
+    const run = (...args) => {
+      const result = swarmCommand(root, ...args);
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    run('start', id('main'), 'ceo');
+    for (const role of ['cto', 'product-manager']) {
+      run('start', id(role), role, id('main'));
+      const agent = run('--agent', id(role));
+      assert.equal(agent.parent_id, id('main'));
+      assert.equal(agent.agent_type, role);
+      assert.equal(agent.source, 'reported');
+    }
+    run('start', id('lead'), 'tech-lead', id('cto'));
+    run('start', id('dev'), 'developer', id('lead'));
+    run('start', id('qa'), 'qa-lead', id('product-manager'));
+    assert.equal(run().length, 6);
+    assert.deepEqual(swarmState(root).agents, []);
+    assert.deepEqual(hostState(root).sessions, []);
+    assert.throws(() => switchHost(root, adapter), /swarm stop/);
+    for (const name of ['dev', 'lead', 'qa', 'cto', 'product-manager', 'main']) run('stop', id(name));
+    assert.ok(run().every((a) => a.stopped_at));
+    switchHost(root, adapter);
+  });
+
+  if (adapter.files) test(`${adapter.id} reports under a bound manager confer no native authority`, () => {
+    const root = project();
+    switchHost(root, adapter);
+    const parent = adapter.id + ':main';
+    const child = adapter.id + ':worker';
+    const start = () => swarmCommand(root, 'start', child, 'cto', parent);
+    assert.equal(start().status, 3);
+    bindSession(root, adapter, 'main', 'ceo');
+    assert.equal(start().status, 0);
+    assert.equal(swarmState(root).byId(child), null);
+    assert.throws(() => bindSession(root, adapter, 'worker', 'cto'), /fresh session/);
+    assert.throws(() => handleEvent(root, adapter, {
+      cwd: root, session: 'worker', kind: 'before', action: { kind: 'spawn', children: ['tech-lead'] },
+    }), /unverified/);
+    assert.throws(() => endSession(root, parent), /child stops/);
+    assert.equal(swarmCommand(root, 'stop', parent).status, 3);
+    assert.equal(swarmCommand(root, 'stop', child).status, 0);
+    endSession(root, parent);
+  });
+}
+
+test('reported sessions preserve the manager tree, active host and central dispatch', () => {
+  const root = project();
+  write(root, '.agent-dev/mission.md', '| Setting | Value |\n|---|---|\n| dispatch | central |\n');
+  const run = (...args) => swarmCommand(root, ...args).status;
+  assert.equal(run('start', 'any:main', 'ceo'), 0);
+  assert.equal(run('start', 'any:cto', 'cto', 'any:main'), 0);
+  assert.equal(run('start', 'any:lead', 'tech-lead', 'any:cto'), 0);
+  assert.equal(run('start', 'any:dev', 'developer', 'any:lead'), 3);
+  assert.equal(run('start', 'any:dev', 'developer', 'any:main'), 3);
+  assert.equal(run('start', 'any:cto', 'cto', 'any:main'), 3);
+  assert.equal(run('start', 'other:main', 'ceo'), 3);
+  assert.equal(run('stop', 'any:cto'), 3);
+  assert.equal(run('stop', 'any:lead'), 0);
+  assert.equal(run('stop', 'any:lead'), 3);
+  assert.equal(run('start', 'any:review', 'reviewer', 'any:lead'), 3);
+});
+
+test('standalone skills share the portable delegation guide and exclude vendor instructions', () => {
+  for (const skill of Object.keys(skills)) {
+    const path = join(repo, 'skills', skill);
+    const guide = readFileSync(join(path, 'references/host.md'), 'utf8');
+    assert.match(guide, /swarm start HOST:CHILD ROLE HOST:PARENT/);
+    assert.doesNotMatch(guide, /Claude|AskUserQuestion|Skill tool/);
+    assert.ok(!existsSync(join(path, 'scripts/claude-settings.mjs')));
+    assert.ok(!existsSync(join(path, 'assets/claude-settings.json')));
+  }
+});

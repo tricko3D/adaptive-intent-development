@@ -137,6 +137,23 @@ Keep generated files and `.agent-dev/host.local.json*` local. In a Git checkout,
 
 After handover to another host, run `solo host remove codex`, `solo host remove opencode` or `solo host remove antigravity`. The last removal deletes the shared generated files. It leaves project records, host-owned caches and unmanaged files alone. Remove the CLI last with `npm uninstall -g solofactory`.
 
+## Role delegation
+
+The CEO keeps the main conversation and delegates to distinct sessions. Use the same [role tree](../playbook/organization.md) across hosts. A skill supplies instructions. The host starts the agent. Prefer installed role agents and verify their IDs in `solo swarm --json`. A manager without nesting support can run in a separate primary session to dispatch its team. Keep the approved dispatch mode and use a fresh context for independent review.
+
+For skills alone, give each fresh native agent its role skill and brief. Register actual sessions as they start. This example uses illustrative IDs for a CEO and two managers. Start the CTO when engineering work is authorized. Replace `solo` with `node /path/to/skills/ceo/scripts/solo-check.mjs` when using the bundled checker.
+
+```sh
+solo swarm start codex:main ceo
+solo swarm start codex:discovery product-manager codex:main
+solo swarm start codex:engineering cto codex:main
+solo swarm --agent codex:engineering --json
+```
+
+After confirmed exit, run `solo swarm stop codex:engineering` and do the same for discovery before stopping the CEO. Use fresh IDs for replacements. Active reports block host changes. On a guarded installation, the operator can report a missing child event under an already bound primary. Use the bound parent's prefixed ID and skip registering the CEO again. Never report a denied spawn or promote a child to a bound primary.
+
+Reports live in `.agent-dev/ceo/reported-swarm.jsonl`. They appear as `reported` in text and carry `"source": "reported"` in JSON. They grant no tool permissions and provide no proof of work or independence. Only native records and authorized bindings participate in enforcement.
+
 ## Run a supervised project
 
 The following procedure applies to Codex, OpenCode and Antigravity. Use the same skills and records throughout. Run the commands from a terminal controlled by the human, outside the agent's tool environment. The names and IDs below are examples.
@@ -285,7 +302,7 @@ The original host dependencies included the plugin and marketplace layouts, role
 | [Adapter registry](../hosts/index.mjs) and [terminal](../hosts/terminal.mjs) | Native identity, events, hook responses, installation, model translation and formal interaction |
 | [Catalog](../hosts/catalog.mjs), [generator](../hosts/install.mjs) and [sync](../scripts/sync.mjs) | Role and skill generation, localized references, consistency checks, install ownership, updates and removal |
 
-The old `runtime/solo-hook.mjs` entry point loads the Claude adapter so existing plugin commands still resolve. `runtime/claude-settings.mjs` implements the compatibility CLI command shipped in self-contained skills. Existing `solo:` names and the `claude` transport remain accepted at the compatibility boundaries. The checker can still run without any host executable. No record format migration is required.
+The old `runtime/solo-hook.mjs` entry point loads the Claude adapter so existing plugin commands still resolve. `runtime/claude-settings.mjs` implements the adapter command exposed by the installed CLI. Existing `solo:` names and the `claude` transport remain accepted at the compatibility boundaries. The checker can still run without any host executable. No record format migration is required.
 
 ### Adding a host
 

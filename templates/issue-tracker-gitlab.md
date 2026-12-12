@@ -7,7 +7,7 @@ Template version: 4
 
 Issues for this project live in GitLab Issues. Use the `glab` CLI, always with `--repo` set to the repository above. GitLab issues are not mirrored locally (only GitHub is, by `solo sync-issues`), so `solo-check validate` checks only the format of `#<n>` references to them, not their links.
 
-In Claude Code, `.claude/settings.json` runs the `glab` commands below outside the sandbox so they can use the human's `glab` login; under `draft-only`, only the read commands. The sandbox lets a call out only when every command in it matches, so run each `glab` command as one standalone call: no pipes, `&&`, `;`, redirections, `cd` or `$(...)`. Pass text through files or arguments, not standard input.
+Follow the active integration’s permissions for authenticated tracker commands. Keep credentials outside the project.
 
 `Filing` is the human's standing authority to write to the tracker. With `autonomous`, agents create, comment on, label and close issues as the conventions below describe. With `draft-only`, agents write each issue as a draft in `.agent-dev/issue-drafts/<slug>.md`, shaped like the `issue.md` template without the ID, list the drafts in their report, and never run a command that writes to GitLab. The human files drafts and deletes them once filed.
 

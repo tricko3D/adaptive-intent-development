@@ -226,7 +226,11 @@ describe('swarm: managers spawn in a fixed tree', () => {
     const routed = hook(root, 'user-prompt-submit', { prompt: 'erasing leaves a ghost on iPad' });
     assert.equal(routed.status, 0);
     assert.match(JSON.parse(routed.stdout).hookSpecificOutput.additionalContext, /through the `ceo` skill/);
-    assert.equal(hook(root, 'user-prompt-submit', { prompt: '/solo:cto status' }).stdout, '');
+    const explicit = hook(root, 'user-prompt-submit', { prompt: '/solo:cto status' }).stdout;
+    assert.match(explicit, /claude-guide.md/);
+    assert.doesNotMatch(explicit, /through the `ceo` skill/);
+    assert.match(hook(tmp(), 'user-prompt-submit', { prompt: '/solo:setup' }).stdout, /claude-guide.md/);
+    assert.equal(hook(root, 'user-prompt-submit', { prompt: '/other' }).stdout, '');
     assert.equal(hook(tmp(), 'user-prompt-submit', { prompt: 'hello' }).stdout, '', 'not a SoloFactory project');
   });
 });

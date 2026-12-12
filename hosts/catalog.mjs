@@ -3,9 +3,9 @@
 export const common = {
   references: ['contract.md', 'adaptive-harness.md', 'organization.md', 'host.md'],
   assets: ['friction.csv', 'run-metrics.json', 'harness-mechanisms.yaml', 'task-execution-profile.yaml',
-    'approval-record.json', 'run-event.json', 'architecture-rules.yaml', 'claude-settings.json', 'issue.md', 'feature-issue.md',
+    'approval-record.json', 'run-event.json', 'architecture-rules.yaml', 'issue.md', 'feature-issue.md',
     'refined-vision.md', 'decision-record.md', 'delegation.yaml'],
-  scripts: ['claude-settings.mjs', 'solo-lib.mjs', 'solo-ceo.mjs', 'solo-check.mjs'],
+  scripts: ['solo-lib.mjs', 'solo-ceo.mjs', 'solo-check.mjs'],
 };
 
 // userOnly: the skill must carry `disable-model-invocation: true`; every other skill must not.

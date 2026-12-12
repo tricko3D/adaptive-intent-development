@@ -88,7 +88,8 @@ If the host cannot isolate an independent role, label the result degraded and bl
 | `.agent-dev/delegation.yaml` draft | CEO; it binds only once the human approves it |
 | `.agent-dev/predictors.yaml` | The human (`setup` drafts it) |
 | `.agent-dev/ceo/packets.jsonl` (append-only), `.agent-dev/ceo/payloads/` (content-addressed) | `solo-check decision open` |
-| `.agent-dev/ceo/predictions-ceo.jsonl`, `predictions-external.jsonl`, `predictor-inputs/`, `outcomes.jsonl`, `prediction-stamps.jsonl`, `delegated-decisions.jsonl`, `swarm.jsonl`, `agent-commits.jsonl` | The plugin hook only |
+| `.agent-dev/ceo/predictions-ceo.jsonl`, `predictions-external.jsonl`, `predictor-inputs/`, `outcomes.jsonl`, `prediction-stamps.jsonl`, `delegated-decisions.jsonl`, `swarm.jsonl`, `agent-commits.jsonl` | Trusted runtime and active integration only |
+| `.agent-dev/ceo/reported-swarm.jsonl` | Managers through `solo-check swarm` in skills-only sessions, or the operator on guarded hosts. Coordination only. |
 | `.features/<id>/planned.md`, feature issues, glossary, ADRs | Product Analyst |
 | `.features/<id>/verification.md` | QA Lead |
 | `.agent-dev/runs/<run-id>/`, the run's issues, friction rows and harness-mechanism entries, the delivery report | Tech Lead |

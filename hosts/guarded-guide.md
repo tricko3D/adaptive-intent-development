@@ -16,6 +16,10 @@ Leave predictor slots off until the human explicitly selects an implementation. 
 
 Draft an individual neutral record. Ask the operator to run `solo decision open <ID>` and then `solo host present <ID>` in their terminal. The presenter dispatches configured predictors, displays the frozen Proposal, question and options, then records the answer against the same revision. Do not copy the Proposal into chat before dispatch. When asked for a recommendation, return it through the role that framed the choice and present the same packet again. Keep the decision assisted. Do not infer formal answers from a conversation, artifact, host permission or tool result. Only the human runs `solo approve`. Exercise no standing delegation on these guarded integrations.
 
+## Registration
+
+Use the active adapter's role agents and native lifecycle records. If the host omits child events, have the operator check `solo swarm` and record the actual child with `solo swarm start HOST:CHILD ROLE HOST:PARENT` under its bound primary manager. Confirm exit with `solo swarm stop HOST:CHILD`. These reports grant no authority. A read-only child on a host without nesting returns its dispatch requests to a separately bound primary manager. Never substitute an unregistered generic agent for a blocked role.
+
 ## Operations
 
 Use `solo lifecycle` and `solo operation status` from the trusted terminal whenever the host lacks access. Report each proposed operation and its rationale. The operator executes the authorized operation commands. Use only a reserved assignment with the printed brief, check the selected branch and bind a fresh worker to its ID. A Tech Lead may implement within the item’s owned paths. Other sessions supply proposals and evidence references. A native child has read-only authority. Never ask a reviewer to edit the work it reviews.
