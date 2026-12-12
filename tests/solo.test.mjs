@@ -2203,6 +2203,13 @@ describe('operation: decomposition, dispatch, supervision and integration', () =
 
     opJson(root, 'release', '--assignment', 'W-1', '--outcome', 'completed');
     assert.equal(statusOf(root)['B-001'], 'verified');
+    const integrationTree = join(root, '.agent-dev/worktrees/_integration');
+    write(integrationTree, { 'src/human-notes.md': 'uncommitted work\n' });
+    r = op(root, 'integrate', '--item', 'B-001');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /uncommitted changes/);
+    assert.equal(readFileSync(join(integrationTree, 'src/human-notes.md'), 'utf8'), 'uncommitted work\n', 'integration never discards uncommitted work');
+    rmSync(join(integrationTree, 'src/human-notes.md'));
     const integrated = opJson(root, 'integrate', '--item', 'B-001');
     assert.equal(integrated.integrated, true);
     assert.deepEqual(statusOf(root), { 'B-001': 'integrated', 'B-002': 'ready', 'B-003': 'ready', 'B-004': 'blocked' });

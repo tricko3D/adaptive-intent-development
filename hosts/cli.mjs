@@ -1,7 +1,8 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ContextError, STATE_DIR, findProjectRoot, ledgerRoot } from '../runtime/solo-lib.mjs';
-import { bindSession, endSession, handover, hostState, switchHost } from '../runtime/solo-handover.mjs';
+import { hostState } from '../runtime/solo-ceo.mjs';
+import { bindSession, endSession, handover, switchHost } from '../runtime/solo-handover.mjs';
 import { commitSession } from '../runtime/solo-provenance.mjs';
 import { adapterFor, adapters } from './index.mjs';
 import { bundle, excludeSelector, install } from './install.mjs';

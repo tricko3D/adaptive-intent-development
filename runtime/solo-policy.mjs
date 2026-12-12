@@ -4,8 +4,8 @@ import {
   BUILD_ROLES, ContextError, SWARM_FILE, WORKER_REPORT_RE, WORKTREES_DIR, appendOperationEvent, assertProjectWorktree, completionProblems,
   backlogReport, git, globToRegExp, operationState, operationStatus, readBacklog, readMission, renderBrief,
 } from './solo-lib.mjs';
-import { appendLog, lifecycleReport, skillDecision, delegation, swarmState, validateAll } from './solo-ceo.mjs';
-import { checkExecution, identity, requireHost } from './solo-handover.mjs';
+import { appendLog, delegation, identity, lifecycleReport, skillDecision, swarmState, validateAll } from './solo-ceo.mjs';
+import { checkExecution, requireHost } from './solo-handover.mjs';
 
 export const validationMessage = (root) => {
   const { errors } = validateAll(root);
@@ -34,8 +34,6 @@ export function workerStop(root, { id, message = '', transcript = null, retry = 
   });
   return { outcome };
 }
-
-export { delegation };
 
 function target(root, cwd, path) {
   if (typeof path !== 'string' || !path.trim() || path.split(/[\\/]/).includes('..') || /[\x00-\x1f~]/.test(path)) throw new ContextError('Missing or unsafe file path');

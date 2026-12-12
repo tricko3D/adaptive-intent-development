@@ -2,8 +2,7 @@ import { lstatSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { AGENT_COMMITS_FILE, ContextError, assertProjectWorktree, commitWork, git, operationState } from './solo-lib.mjs';
-import { appendLog, canonicalJson, swarmState } from './solo-ceo.mjs';
-import { withHostLock } from './solo-handover.mjs';
+import { appendLog, canonicalJson, swarmState, withHostLock } from './solo-ceo.mjs';
 import { authorize } from './solo-policy.mjs';
 
 const paths = (wt, args) => git(wt, [...args, '-z']).split('\0').filter(Boolean);

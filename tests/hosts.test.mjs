@@ -15,9 +15,10 @@ import { workerSettings } from '../hosts/antigravity.mjs';
 import isolatedPrediction from '../hosts/opencode-isolation.mjs';
 import { predictOpenCode, predictionResult } from '../hosts/opencode-predict.mjs';
 import { APPROVALS_FILE, OPERATION_LOG, PREDICTION_FILES, SWARM_FILE, appendOperationEvent, git, recordCheck } from '../runtime/solo-lib.mjs';
-import { SOLO_AGENT_TYPES, appendLog, recordAgentStart, swarmState } from '../runtime/solo-ceo.mjs';
-import { HOST_FILE, HOST_LOCK, HOST_NEXT, bindSession, endSession, handover, hostState, switchHost } from '../runtime/solo-handover.mjs';
-import { delegation, handleEvent } from '../runtime/solo-policy.mjs';
+import { SOLO_AGENT_TYPES, appendLog, delegation, hostState, recordAgentStart, swarmState } from '../runtime/solo-ceo.mjs';
+import { HOST_FILE, HOST_LOCK, HOST_NEXT } from '../runtime/solo-lib.mjs';
+import { bindSession, endSession, handover, switchHost } from '../runtime/solo-handover.mjs';
+import { handleEvent } from '../runtime/solo-policy.mjs';
 import { predictWith, requestEnvelope } from '../runtime/solo-predict.mjs';
 import * as openCodeConfig from './fixtures/opencode-config.mjs';
 

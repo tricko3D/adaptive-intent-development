@@ -6,8 +6,8 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   BUILD_ROLES, ContextError, SWARM_FILE, WORKTREES_DIR, assertProjectWorktree, git, operationStatus, parseYaml, readBacklog,
 } from '../runtime/solo-lib.mjs';
-import { appendLog, contentHash, swarmState } from '../runtime/solo-ceo.mjs';
-import { requireHost, withHostLock } from '../runtime/solo-handover.mjs';
+import { appendLog, contentHash, swarmState, withHostLock } from '../runtime/solo-ceo.mjs';
+import { requireHost } from '../runtime/solo-handover.mjs';
 import { install } from './install.mjs';
 
 export function modelOptions(profile = {}) {

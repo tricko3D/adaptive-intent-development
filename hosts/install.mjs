@@ -2,8 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSyn
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ContextError, HOST_FILE, HOST_LOCK, HOST_NEXT, SOLO_VERSION, git, isGitRepository, parseYaml } from '../runtime/solo-lib.mjs';
-import { SOLO_AGENT_TYPES, contentHash } from '../runtime/solo-ceo.mjs';
-import { hostState } from '../runtime/solo-handover.mjs';
+import { SOLO_AGENT_TYPES, contentHash, hostState } from '../runtime/solo-ceo.mjs';
 import { common, skills, localize } from './catalog.mjs';
 import { adapters } from './index.mjs';
 

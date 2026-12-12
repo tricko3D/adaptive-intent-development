@@ -1,12 +1,11 @@
 import { createHash, randomInt } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   AGENT_COMMITS_FILE, CEO_DIR, ContextError, HOST_FILE, HOST_LOCK, HOST_NEXT, DECISIONS_DIR, DELEGATED_DECISIONS_FILE, DELEGATION_FILE, DELEGATION_TARGET, FEATURES_DIR,
   OUTCOMES_FILE, PACKETS_FILE, PAYLOADS_DIR, PREDICTION_FILES, PREDICTORS_FILE, PREDICTION_STAMPS_FILE, PREDICTOR_INPUTS_DIR, PREDICTOR_SLOTS, RECORD_PATHS_OUTSIDE_PRODUCT,
-  REFINED_VISION_FILE, SEVERITIES, STATE_DIR, SWARM_FILE, UsageError, VISION_TARGET, backlogReport, currentRevision, docRevision, evaluateApproval, fileRevision,
-  findTable, cell, globToRegExp, headerField, isGitRepository, ledgerRoot, loadLedger, loadLocalIssues, operationState, operationStatus, parseYaml, predictionsFile,
+  REFINED_VISION_FILE, SEVERITIES, STATE_DIR, SWARM_FILE, UsageError, VISION_TARGET, approvedDocument, backlogReport, currentRevision, docRevision, evaluateApproval, fileRevision,
+  findTable, cell, git, globToRegExp, headerField, isGitRepository, isIso, ledgerRoot, loadLedger, loadLocalIssues, operationState, operationStatus, parseYaml, predictionsFile,
   readContracts, readFrictionLog, readJsonl, readMission, stateFile, validateProject,
 } from './solo-lib.mjs';
 
@@ -40,7 +39,6 @@ const DECISION_ID_RE = /^D-\d{4,}$/;
 const CONFIDENCE_LEVEL_DEFAULT = 0.95;
 const CUTOFFS = [0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99];
 
-const isIso = (s) => typeof s === 'string' && !Number.isNaN(Date.parse(s));
 const nonEmpty = (s) => typeof s === 'string' && s.trim() !== '';
 const strip = (s) => String(s ?? '').trim().replace(/^`(.*)`$/, '$1');
 const empty = (s) => ['', '-', 'none', 'n/a', 'null', 'pending'].includes(strip(s).toLowerCase());
@@ -1124,8 +1122,6 @@ export function exerciseDelegation(root, id, { write = appendLog, ...options } =
 }
 
 
-const git = (root, args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-
 /** The commits every local branch and HEAD point at. */
 export function refTips(root) {
   if (!isGitRepository(root)) return [];
@@ -1219,10 +1215,7 @@ export function provenanceReport(root, { since = null } = {}) {
 function refinedVision(root) {
   const abs = join(root, REFINED_VISION_FILE);
   if (!existsSync(abs)) return { exists: false, approved: false };
-  const text = readFileSync(abs, 'utf8');
-  const revision = docRevision(text);
-  const approved = headerField(text, 'Status')?.value === 'approved'
-    && evaluateApproval(loadLedger(root), { kind: 'vision', target: VISION_TARGET, revision }).valid;
+  const { approved, revision } = approvedDocument(readFileSync(abs, 'utf8'), { kind: 'vision', target: VISION_TARGET, ledger: loadLedger(root) });
   return { exists: true, approved, revision };
 }
 
@@ -1321,6 +1314,10 @@ export function validateCeoRecords(root) {
   const warn = (file, line, message) => warnings.push({ file, line, message });
   const dir = join(root, DECISIONS_DIR);
   if (existsSync(dir)) {
+    const ledger = loadLedger(root);
+    const answers = outcomes(root);
+    const delegated = delegatedLog(root);
+    const resolved = resolvedDecisions(root);
     for (const f of readdirSync(dir)) {
       if (!f.endsWith('.md')) continue;
       const rel = `${DECISIONS_DIR}/${f}`;
@@ -1330,15 +1327,15 @@ export function validateCeoRecords(root) {
       for (const p of d.problems) (strict ? err : warn)(rel, null, p);
       const latest = latestPacket(root, d.id);
       const alreadyPresented = latest && latest.packet_hash === d.hash;
-      const answered = latest && packetAnswer(latest, outcomes(root), loadLedger(root)).answer;
+      const answered = latest && packetAnswer(latest, answers, ledger).answer;
       if (d.status === 'open' && !answered) for (const p of d.presentation) (alreadyPresented ? warn : err)(rel, null, p);
       if (d.status === 'open' && alreadyPresented && answered) {
         warn(rel, null, `${d.id} is answered, but its Status is still open; set Status: decided and record the human's rationale`);
       }
-      if (d.status === 'decided' && !outcomes(root).some((o) => o.decision === d.id) && !resolvedDecisions(root).some((r) => r.decision === d.id && r.outcome)) {
+      if (d.status === 'decided' && !answers.some((o) => o.decision === d.id) && !resolved.some((r) => r.decision === d.id && r.outcome)) {
         warn(rel, null, `${d.id} is decided but no runtime-captured answer exists; it will not count for calibration`);
       }
-      if (d.status === 'delegated' && !delegatedLog(root).some((x) => x.type === 'decided' && x.decision === d.id)) err(rel, null, `${d.id} is marked delegated, but the runtime recorded no delegated decision for it`);
+      if (d.status === 'delegated' && !delegated.some((x) => x.type === 'decided' && x.decision === d.id)) err(rel, null, `${d.id} is marked delegated, but the runtime recorded no delegated decision for it`);
     }
   }
   for (const rel of [PACKETS_FILE, ...PREDICTION_FILES, OUTCOMES_FILE, PREDICTION_STAMPS_FILE, DELEGATED_DECISIONS_FILE, SWARM_FILE, REPORTED_SWARM, AGENT_COMMITS_FILE]) {
@@ -1369,8 +1366,6 @@ export function validateCeoRecords(root) {
   }
   return { errors, warnings };
 }
-
-export { CEO_DIR };
 
 /** validateProject plus the CEO records: everything `solo-check validate` and the Stop hook enforce. */
 export function validateAll(root) {

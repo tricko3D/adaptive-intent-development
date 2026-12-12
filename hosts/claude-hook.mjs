@@ -5,16 +5,16 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameS
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
-  APPEND_ONLY_FILES, APPROVAL_USES_FILE, CEO_DIR, HOOK_WRITTEN_FILES, LEDGER_FILES, MIRROR_FILE_RE, PREDICTION_FILES, REMOTE_TRACKERS, STATE_DIR,
-  SWARM_FILE, WORKTREES_DIR, consumeApproval, isAidProject, isTrackerWrite, readMission, parseYaml,
+  APPEND_ONLY_FILES, APPROVAL_USES_FILE, CEO_DIR, HOST_FILE, HOST_LOCK, HOST_NEXT, INTEROP_DIR, HOOK_WRITTEN_FILES, LEDGER_FILES, MIRROR_FILE_RE, PREDICTION_FILES, REMOTE_TRACKERS, STATE_DIR,
+  SWARM_FILE, WORKTREES_DIR, consumeApproval, isSoloProject, isTrackerWrite, readMission, parseYaml,
   readIssueTracker, resolveApproval, syncGitHubIssues, ContextError, ledgerRoot, stateFile, statePath,
 } from '../runtime/solo-lib.mjs';
 import {
-  appendLog, captureAnswer, exerciseDelegation, readyPresentation, recordAgentCommits,
+  appendLog, captureAnswer, delegation, exerciseDelegation, readyPresentation, recordAgentCommits,
   recordAgentStart, refTips, skillDecision, spawnDecision, stampPredictions,
 } from '../runtime/solo-ceo.mjs';
-import { HOST_FILE, HOST_LOCK, HOST_NEXT, requireHost } from '../runtime/solo-handover.mjs';
-import { delegation, validationMessage, workerStop } from '../runtime/solo-policy.mjs';
+import { requireHost } from '../runtime/solo-handover.mjs';
+import { validationMessage, workerStop } from '../runtime/solo-policy.mjs';
 import { claude } from './claude.mjs';
 import { dispatchPredictions } from '../runtime/solo-predict.mjs';
 
@@ -76,7 +76,7 @@ function projectRelative(p) {
 }
 
 function manifests() {
-  const dir = join(root, STATE_DIR, 'interop');
+  const dir = join(root, INTEROP_DIR);
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).map((f) => {
     const name = f.replace(/\.ya?ml$/, '');
@@ -120,6 +120,7 @@ function checkManifestEdit(tool, ti, rel) {
 }
 
 function gateInteropInvocations(command) {
+  const approved = [];
   for (const { name, doc } of manifests()) {
     const entry = typeof doc?.entrypoint === 'string' ? doc.entrypoint.trim() : '';
     if (!entry) continue;
@@ -132,8 +133,9 @@ function gateInteropInvocations(command) {
       block(`interop tool "${name}" requires a human approval for each invocation (approval status: ${res.status}). `
         + `${APPROVE_IN_TERMINAL} Example: solo approve --kind interop-invocation --target ${name} --scope "<this invocation>"`);
     }
-    consumeApproval(root, res.approval, { command: command.slice(0, 500) });
+    approved.push(res.approval);
   }
+  for (const approval of approved) consumeApproval(root, approval, { command: command.slice(0, 500) });
 }
 
 function gateTrackerWrites(command) {
@@ -161,7 +163,7 @@ function gateWorktreeCommands(command) {
 const snapshotFile = () => join(hookStateDir, `${String(input.tool_use_id ?? 'unknown').replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
 const pendingSnapshot = mode === 'post-tool-use' && action === 'command' && existsSync(snapshotFile());
 if (!pendingSnapshot) {
-  if (!isAidProject(root) && !(mode === 'user-prompt-submit' && /^\/solo:setup(?:\s|$)/.test(String(input.prompt).trimStart()))) allow();
+  if (!isSoloProject(root) && !(mode === 'user-prompt-submit' && /^\/solo:setup(?:\s|$)/.test(String(input.prompt).trimStart()))) allow();
   try { requireHost(root, claude.id, { legacy: true }); } catch (e) { block(e.message); }
 }
 const readLedgerFiles = () => Object.fromEntries(PROTECTED_FILES.map((f) => {

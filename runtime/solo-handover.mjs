@@ -7,8 +7,6 @@ import {
 } from './solo-lib.mjs';
 import { hostState, identity, withHostLock, reportedAgents, roles, appendLog, swarmState, validateAll } from './solo-ceo.mjs';
 
-export { HOST_FILE, HOST_LOCK, HOST_NEXT };
-export { hostState, identity, withHostLock };
 const present = (path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 
 export function requireHost(root, host, { legacy = false } = {}) {

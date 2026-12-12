@@ -3,10 +3,9 @@ import { userInfo } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { ContextError, DECISIONS_DIR } from '../runtime/solo-lib.mjs';
 import {
-  captureAnswer, latestPacket, outcomes, packetSettled, predictorConfig, readPayload, readyPresentation, resolvedDecisions,
+  captureAnswer, latestPacket, outcomes, packetSettled, predictorConfig, readPayload, readyPresentation, resolvedDecisions, withHostLock,
 } from '../runtime/solo-ceo.mjs';
 import { dispatchPredictions } from '../runtime/solo-predict.mjs';
-import { withHostLock } from '../runtime/solo-handover.mjs';
 
 export function render(view, proposal) {
   const text = [

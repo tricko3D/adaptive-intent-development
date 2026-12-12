@@ -11,7 +11,7 @@ import { artifacts } from '../hosts/install.mjs';
 import { adapters } from '../hosts/index.mjs';
 import { BASE_CLAUDE_SETTINGS } from '../runtime/claude-settings.mjs';
 import { SOLO_AGENT_TYPES } from '../runtime/solo-ceo.mjs';
-import { SOLO_VERSION, MIN_NODE_MAJOR, TRACKER_TEMPLATE_VERSION, parseYaml } from '../runtime/solo-lib.mjs';
+import { SOLO_VERSION, MIN_NODE_MAJOR, TRACKER_TEMPLATE_VERSION, decodedPath, parseYaml } from '../runtime/solo-lib.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
@@ -33,7 +33,7 @@ const errors = [];
 const linkTargets = (text) => [...text.matchAll(/\]\(([^)\s]+)\)/g)]
   .map((m) => m[1])
   .filter((t) => !/^[a-z][a-z0-9+.-]*:/i.test(t) && !t.startsWith('#'))
-  .map((t) => decodeURI(t.split('#')[0]));
+  .map(decodedPath);
 
 const checkLinks = (text, fromDir, label) => {
   for (const t of linkTargets(text)) if (!existsSync(join(fromDir, t))) errors.push(`${label}: broken link ${t}`);

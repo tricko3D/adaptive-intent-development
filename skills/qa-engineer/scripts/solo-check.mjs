@@ -12,8 +12,8 @@ import {
   commitWork, moveBase, stateFile, ACCEPTANCE_COVERS, SOLO_VERSION, APPROVALS_FILE, APPROVAL_KINDS, ASSIGNMENT_ROLES, CONTRACTS_DIR, MISSION_FILE, RELEASE_OUTCOMES, REVISION_BOUND_KINDS,
   SUPERVISION_ACTIONS, assignWork, attachWorker, backlogReport, integrateItem, ledgerRoot, operationStatus, releaseAssignment, setPaused, superviseWorker, ContextError, FEATURES_DIR, FORMAT_VERSION, UsageError, acceptanceReport,
   aggregateMetrics, currentRevision, docRevision, evaluateApproval, gitTreeState, isGitRevision, loadLedger, MIN_NODE_MAJOR, findProjectRoot,
-  formatProblem, isAidProject, newApprovalId, recordCheck, resolveApproval, staleClaims, syncGitHubIssues, validateProject,
-  DELEGATION_FILE, PREDICTOR_SLOTS, REFINED_VISION_FILE,
+  formatProblem, isSoloProject, newApprovalId, recordCheck, resolveApproval, staleClaims, syncGitHubIssues, validateProject,
+  DELEGATION_FILE, INTEROP_DIR, ITEM_STATUS, PREDICTOR_SLOTS, REFINED_VISION_FILE,
 } from './solo-lib.mjs';
 import {
   calibrationReport, decisionEligibility, delegatedLog, delegationStatus, impactReport, latestPacket, lifecycleReport, nextDecisionId, openDecision, packets,
@@ -93,7 +93,7 @@ const COMMANDS = {
     usage: 'backlog [--root DIR] [--json]',
     options: ['root', 'json'], positionals: 0,
     help: () => 'Derive every item in .agent-dev/backlog.yaml from specs, contracts, approvals, evidence and the operation log:\n'
-      + 'held, accepted, integrated, active, verified, unrefined, blocked, awaiting-human or ready, with what each waits on. Lists the\n'
+      + `${ITEM_STATUS.join(', ')}, with what each waits on. Lists the\n`
       + 'frontier (ready items by priority), the integration queue, the refinement queue and ownership overlaps.\n'
       + `Read-only. Exits 1 when the backlog has problems.\n\n${ROOT_HELP}\n${JSON_HELP}`,
   },
@@ -300,7 +300,7 @@ function projectRoot(opts) {
   if (opts.root !== undefined) {
     root = resolve(opts.root);
     if (!existsSync(root)) die(`--root ${opts.root} does not exist`, EXIT.CONTEXT);
-    if (!isAidProject(root)) die(`${root} is not a SoloFactory project (no .agent-dev/ or .features/)`, EXIT.CONTEXT);
+    if (!isSoloProject(root)) die(`${root} is not a SoloFactory project (no .agent-dev/ or .features/)`, EXIT.CONTEXT);
   } else {
     root = findProjectRoot(process.cwd());
     if (!root) die(`no SoloFactory project found at or above ${process.cwd()} (no .agent-dev/ or .features/). Run from inside the project or pass --root DIR.`, EXIT.CONTEXT);
@@ -532,16 +532,21 @@ function cmdApprove(opts) {
     if (opts.revision !== undefined) return opts.revision;
     if (kind === 'acceptance') return tree.revision;
     const revision = currentRevision(root, kind, target) ?? null;
-    if (!revision && REVISION_BOUND_KINDS.includes(kind)) {
-      const file = { pfs: join(FEATURES_DIR, target, 'planned.md'), strategy: join(FEATURES_DIR, target, 'verification.md'), mission: MISSION_FILE, contract: `${CONTRACTS_DIR}/${target}.md`, vision: REFINED_VISION_FILE, delegation: DELEGATION_FILE }[kind];
-      die(`${join(root, file)} not found`, EXIT.CONTEXT);
+    if (!revision && (REVISION_BOUND_KINDS.includes(kind) || kind === 'interop-invocation')) {
+      const file = {
+        pfs: join(FEATURES_DIR, target, 'planned.md'), strategy: join(FEATURES_DIR, target, 'verification.md'), mission: MISSION_FILE, contract: `${CONTRACTS_DIR}/${target}.md`,
+        vision: REFINED_VISION_FILE, delegation: DELEGATION_FILE, 'interop-invocation': `${INTEROP_DIR}/${target}.yaml`,
+      }[kind];
+      die(`${join(root, file)} not found; an approval binds the revision it approves, so the record must exist first`, EXIT.CONTEXT);
     }
     return revision;
   };
   const revisions = targets.map(revisionFor);
   const now = new Date();
+  const taken = new Set(loadLedger(root).approvals.map((e) => e.record.id));
+  const freshId = () => { let id; do id = newApprovalId(now); while (taken.has(id)); taken.add(id); return id; };
   const records = targets.map((target, k) => ({
-    id: newApprovalId(now), kind, target, revision: revisions[k], scope: opts.scope ?? null, decided_by: by,
+    id: freshId(), kind, target, revision: revisions[k], scope: opts.scope ?? null, decided_by: by,
     timestamp: now.toISOString(), expires_at: opts.expires ? new Date(opts.expires).toISOString() : null, uses,
     ...(kind === 'acceptance' ? { covers } : {}),
   }));
